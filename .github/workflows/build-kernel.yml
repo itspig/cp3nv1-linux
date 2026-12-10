@@ -36,6 +36,9 @@ jobs:
       # e5/T551M recipe: allnoconfig + known-good base + device fragment.
       # NOT defconfig (generic defconfig trips the donor's broken SPRD MUSB path) and
       # NO dtbs (the DTB comes from the device's own dtb_a partition at boot).
+      - name: Stage Unisoc qogirn6pro UFS driver into donor tree
+        run: python3 "$GITHUB_WORKSPACE/devices/common/ufs.py" linux-lts-e5
+
       - name: Configure and build kernel
         run: |
           set -euo pipefail
