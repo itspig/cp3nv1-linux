@@ -1,20 +1,19 @@
-# boot/ — vendored boot-image toolchain (NOT hand-written)
+# boot/ — vendored boot-image toolchain (mu300-linux, MIT)
 
-The Android boot-image packer (`build-boot-image.py`) and the initramfs `init` are **brick-critical** and
-device-tailored, so we vendor the vetted MIT code instead of re-implementing it:
+Vendored from `dikeckaan/mu300-linux` `boot/` (MIT), the ancestor packer:
 
-- From `dikeckaan/mu300-linux` `boot/` (MIT), or
-- From `sprd-linux-devs/e5-linux` `boot/` (MIT).
+- `build-boot-image.py` — packs the Linux kernel + busybox initramfs into a copy of the device's
+  OWN stock boot image (header/vbmeta/footer preserved), sets up a bootloader_control trial block,
+  and writes `<out>`, `<out>.json`, `<out>.misc-slot-<slot>-trial.bin`. Requires `--modules`,
+  `--busybox`, `--ueventd-perms`; also reads `../rootfs/overlay/opt/mu300/lib/storage.sh`.
+- `module-order.txt` — mu300's module load order (reference; CP3NV1 mainly uses built-in UFS/DWC3,
+  so `scripts/make-boot.py` passes an empty order unless you supply one).
+- `init.mu300-reference` — mu300's full initramfs init (reference only; mu300-hotspot specific).
+- `ueventd-perms.sh` — no-op placeholder for `--ueventd-perms` (mu300 used it for its modem chroot).
+- `../rootfs/overlay/opt/mu300/lib/storage.sh` — required sibling read by the builder.
 
-Place them here before running `scripts/make-boot.py`:
-```
-boot/build-boot-image.py    # stock-boot header/vbmeta/footer preserved; kernel+ramdisk swapped; misc slot-b trial
-boot/init                   # Linux initramfs init
-boot/module-order.txt       # load order for UFS/USB/storage modules (device-specific)
-```
-`scripts/wrap-image.py` (vendored, standalone) is already present and wraps the mainline `Image` for the
-Unisoc LK loading address (0x80080000 -> branch to 0x80200000; x0=DTB untouched).
+`scripts/wrap-image.py` (vendored, standalone) wraps the mainline `Image` for the Unisoc LK
+(0x80080000 -> branch to 0x80200000; x0=DTB untouched).
 
-Why not fork mu300 directly: mu300 is a headless hotspot on vendor 5.4/eMMC and has no UFS driver; CP3NV1 is
-UFS and we run mainline 6.18. We borrow mu300's boot/ concepts + code (MIT) but base the build on
-e5/T551M (mainline 6.18). See docs/ROADMAP.md.
+CP3NV1 uses its own `devices/cp3nv1/initramfs/init` (brings up the built-in DWC3 USB gadget:
+ACM console on ttyGS0 + NCM network 192.168.77.1, prints partitions/UFS/dmesg, drops a shell).

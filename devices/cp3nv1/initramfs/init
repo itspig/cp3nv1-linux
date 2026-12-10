@@ -3,6 +3,26 @@
 mount -t proc proc /proc 2>/dev/null
 mount -t sysfs sys /sys 2>/dev/null
 mount -t devtmpfs dev /dev 2>/dev/null
+mount -t configfs none /sys/kernel/config 2>/dev/null
+
+# --- USB gadget (DWC3, built-in): ACM serial console + NCM network ---
+if [ -d /sys/kernel/config/usb_gadget ]; then
+  G=/sys/kernel/config/usb_gadget/g1
+  mkdir -p "$G" 2>/dev/null && cd "$G" || true
+  echo 0x1d6b > idVendor 2>/dev/null; echo 0x0104 > idProduct 2>/dev/null
+  mkdir -p strings/0x409 2>/dev/null
+  echo CP3NV1DIAG > strings/0x409/serialnumber 2>/dev/null
+  echo Coolpad   > strings/0x409/manufacturer 2>/dev/null
+  echo "CP3NV1 diag" > strings/0x409/product 2>/dev/null
+  mkdir -p configs/c.1/strings/0x409 2>/dev/null
+  echo cfg > configs/c.1/strings/0x409/configuration 2>/dev/null
+  mkdir -p functions/acm.usb0 functions/ncm.usb0 2>/dev/null
+  ln -s functions/acm.usb0 configs/c.1/ 2>/dev/null
+  ln -s functions/ncm.usb0 configs/c.1/ 2>/dev/null
+  ls /sys/class/udc > UDC 2>/dev/null || true
+fi
+ip link set usb0 up 2>/dev/null || true
+ip addr add 192.168.77.1/24 dev usb0 2>/dev/null || true
 
 echo "================================================="
 echo " CP3NV1 diagnostic initramfs (mainline 6.18)"
@@ -10,7 +30,10 @@ echo "================================================="
 echo "--- kernel ---"; uname -a
 echo "--- /proc/partitions ---"; cat /proc/partitions
 echo "--- /sys/class/block ---"; ls /sys/class/block 2>/dev/null
-echo "--- storage dmesg (ufs/scsi/mmc) ---"; dmesg 2>/dev/null | grep -i -e ufs -e scsi -e mmc | tail -n 40
+echo "--- storage dmesg (ufs/scsi/dwc3) ---"; dmesg 2>/dev/null | grep -i -e ufs -e scsi -e dwc3 | tail -n 40
 echo "--- device-tree model ---"; cat /proc/device-tree/model 2>/dev/null; echo
-echo "Drop to shell."
-exec /bin/sh
+
+# console shell over USB gadget serial, plus telnet over the NCM net
+if [ -c /dev/ttyGS0 ]; then setsid sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1 & fi
+telnetd -l /bin/sh -p 23 2>/dev/null || true
+exec /bin/sh -i
