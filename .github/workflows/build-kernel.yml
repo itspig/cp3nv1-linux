@@ -1,0 +1,64 @@
+name: build-kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'devices/**'
+      - 'scripts/**'
+      - '.github/workflows/build-kernel.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    # Native arm64 runner (public repos: free). Same runner charli2014/e5 use.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Checkout kernel donor (Enceka/linux-lts-e5)
+        uses: actions/checkout@v4
+        with:
+          repository: Enceka/linux-lts-e5
+          ref: '020b970e351eee3887e6caaf2d653926e7086e44'
+          path: linux-lts-e5
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make bc bison flex libssl-dev libelf-dev \
+            dwarves cpio lz4 gcc-aarch64-linux-gnu gcc libc6-dev python3 curl xz-utils busybox-static
+
+      - name: Configure and build kernel
+        run: |
+          set -euo pipefail
+          cd linux-lts-e5
+          make ARCH=arm64 LLVM=1 defconfig
+          if [ -f "$GITHUB_WORKSPACE/devices/cp3nv1/kernel.fragment" ]; then
+            ./scripts/kconfig/merge_config.sh -m .config "$GITHUB_WORKSPACE/devices/cp3nv1/kernel.fragment"
+          fi
+          make ARCH=arm64 LLVM=1 -j"$(nproc)" olddefconfig
+          make ARCH=arm64 LLVM=1 -j"$(nproc)" Image modules dtbs
+
+      - name: Stage artifacts
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT/dtbs" "$OUT/modules"
+          cp linux-lts-e5/arch/arm64/boot/Image "$OUT/"
+          make -C linux-lts-e5 ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$OUT/modules" modules_install
+          find linux-lts-e5/arch/arm64/boot/dts -name '*.dtb' -exec cp {} "$OUT/dtbs/" \;
+          ( cd "$OUT/dtbs" && sha256sum *.dtb > SHA256SUMS || true )
+          GITHUB_WORKSPACE="$GITHUB_WORKSPACE" OUT="$OUT" sh "$GITHUB_WORKSPACE/scripts/build-initramfs.sh"
+          ( cd "$OUT" && sha256sum Image initramfs.cpio.gz > SHA256SUMS.root || true )
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cp3nv1-kernel
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error

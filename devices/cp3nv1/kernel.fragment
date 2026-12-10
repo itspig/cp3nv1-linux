@@ -1,0 +1,26 @@
+# CP3NV1 (Coolpad Daguan 3, UMS9620) — mainline 6.18 additions on top of arm64 defconfig.
+# Bring-up baseline; trim/extend after first real boot.
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+
+# Unisoc UMS9620 platform + UFS host (mainline: sprd,ums9620-ufs)
+CONFIG_ARCH_SPRD=y
+CONFIG_SCSI_UFSHCD=y
+CONFIG_SCSI_UFSHCD_PLATFORM=y
+CONFIG_SCSI_UFS_SPRD=y
+
+# USB gadget: NCM/ACM/RNDIS for headless access
+CONFIG_USB_GADGET=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_ACM=y
+CONFIG_USB_CONFIGFS_NCM=y
+CONFIG_USB_CONFIGFS_RNDIS=y
+CONFIG_USB_F_ACM=y
+CONFIG_USB_F_NCM=y
+CONFIG_USB_F_RNDIS=y
+
+# Root filesystem
+CONFIG_EXT4_FS=y
+CONFIG_EXT4_FS_POSIX_ACL=y

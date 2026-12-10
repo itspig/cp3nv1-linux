@@ -1,0 +1,16 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin 2>/dev/null
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sys /sys 2>/dev/null
+mount -t devtmpfs dev /dev 2>/dev/null
+
+echo "================================================="
+echo " CP3NV1 diagnostic initramfs (mainline 6.18)"
+echo "================================================="
+echo "--- kernel ---"; uname -a
+echo "--- /proc/partitions ---"; cat /proc/partitions
+echo "--- /sys/class/block ---"; ls /sys/class/block 2>/dev/null
+echo "--- storage dmesg (ufs/scsi/mmc) ---"; dmesg 2>/dev/null | grep -i -e ufs -e scsi -e mmc | tail -n 40
+echo "--- device-tree model ---"; cat /proc/device-tree/model 2>/dev/null; echo
+echo "Drop to shell."
+exec /bin/sh

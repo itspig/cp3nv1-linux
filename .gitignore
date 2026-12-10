@@ -1,0 +1,7 @@
+out/
+dumps/
+linux-lts-e5/
+*.tar.gz
+*.cpio.gz
+*.img
+!devices/**/*.img
