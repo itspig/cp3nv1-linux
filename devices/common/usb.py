@@ -30,13 +30,16 @@ def apply(kernel):
     kernel = Path(kernel)
     # 1. copy the verified SS PHY source
     prov = json.loads((V / 'm8/port/sources.json').read_text())
-    for name, expected in prov['files'].items():
-        data = (V / 'm8/port' / name).read_bytes()
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError('USB source hash mismatch: ' + name)
-        target = kernel / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    # Only the USB SS PHY is vendored here; m8/port/sources.json lists the whole M8
+    # port set (clk/pinctrl/pmdomain/charger/thermal), which we deliberately do not take.
+    name = 'drivers/usb/phy/phy-sprd-ums9620-ssphy.c'
+    expected = prov['files'][name]
+    data = (V / 'm8/port' / name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError('USB source hash mismatch: ' + name)
+    target = kernel / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
 
     def append(name, marker, addition):
         path = kernel / name
