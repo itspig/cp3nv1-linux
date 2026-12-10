@@ -63,6 +63,8 @@ jobs:
           cp linux-lts-e5/.config "$OUT/config"
           cp linux-lts-e5/include/config/kernel.release "$OUT/kernel.release" 2>/dev/null || true
           make -C linux-lts-e5 ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$OUT/modules" modules_install
+          # ship a static aarch64 busybox so make-boot.py has --busybox without hunting for one
+          cp "$(command -v busybox)" "$OUT/busybox" && chmod +x "$OUT/busybox"
           GITHUB_WORKSPACE="$GITHUB_WORKSPACE" OUT="$OUT" sh "$GITHUB_WORKSPACE/scripts/build-initramfs.sh"
           ( cd "$OUT" && sha256sum Image initramfs.cpio.gz > SHA256SUMS.root )
 
