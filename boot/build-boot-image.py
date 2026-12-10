@@ -201,7 +201,9 @@ def main():
     # Without the 5.4 bundle (a Magisk zip of a mainline kernel, unpacked on a computer: tools/package.sh) the first
     # segment carries no busybox, logdw or modules of its own: the kernel's generic segment, unpacked after it, brings
     # them - and replaces what the first one has of them in any case. So it must bring every one that is left out.
-    missing = [n for n, v in (('modules', a.modules), ('busybox', a.busybox), ('logdw', a.logdw)) if v is None]
+    # CP3NV1: logdw is optional (our diagnostic/OpenWrt init does not use the persistent
+    # boot_b log), so only modules and busybox are mandatory here.
+    missing = [n for n, v in (('modules', a.modules), ('busybox', a.busybox)) if v is None]
     if missing:
         if a.generic_ramdisk or not a.append_ramdisk:
             ap.error('--' + ', --'.join(missing) + ' can be left out only with --append-ramdisk')
