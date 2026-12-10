@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "system": "linux",
+  "model": "cp3nv1",
+  "brand": "Coolpad",
+  "board": "CP3NV1",
+  "soc": "UMS9620",
+  "soc_family": "qogirn6pro",
+  "storage": "ufs-4k",
+  "boot": { "slot_suffix": "_a", "stock_boot": "boot_a", "stock_dtb": "dtb_a", "misc": "misc" },
+  "rootfs": { "give_to_linux": ["userdata"], "root_partition": "/dev/sda72", "optional": ["super"] },
+  "keep_partitions": ["spl", "sml_a", "sml_b", "pm_sys_a", "pm_sys_b", "hypervsior_a", "hypervsior_b",
+    "ise_a", "ise_b", "isedata", "teecfg_a", "teecfg_b", "trustos_a", "trustos_b", "uboot_a", "uboot_b",
+    "uboot_log", "misc", "miscdata", "prodnv", "persist", "calinv", "nr_fixnv1_a", "nr_fixnv1_b",
+    "nr_fixnv2_a", "nr_fixnv2_b", "nr_deltanv_a", "nr_deltanv_b", "nr_runtimenv1", "nr_runtimenv2",
+    "nr_modem_a", "nr_modem_b", "nr_phy_a", "nr_phy_b", "l_agdsp_a", "l_agdsp_b", "logo", "fbootlogo"],
+  "template": "sprd-linux-devs/linux_device_t551m + sprd-linux-devs/e5-linux",
+  "kernel_donor": "Enceka/linux-lts-e5@020b970e351eee3887e6caaf2d653926e7086e44"
+}
