@@ -39,6 +39,9 @@ jobs:
       - name: Stage Unisoc qogirn6pro UFS driver into donor tree
         run: python3 "$GITHUB_WORKSPACE/devices/common/ufs.py" linux-lts-e5
 
+      - name: Fix same-dir angle includes (Unisoc vendor style)
+        run: python3 "$GITHUB_WORKSPACE/scripts/fix-angle-includes.py" linux-lts-e5
+
       - name: Configure and build kernel
         run: |
           set -euo pipefail
@@ -50,7 +53,7 @@ jobs:
           make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
           grep -q '^CONFIG_SCSI_UFS_SPRD_QOGIRN6PRO=y' .config || { echo '::error::UFS driver not enabled'; exit 1; }
           grep -q '^CONFIG_ARCH_SPRD=y' .config || { echo '::error::ARCH_SPRD not enabled'; exit 1; }
-          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image modules
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -k -j"$(nproc)" Image modules
 
       - name: Stage artifacts
         run: |
