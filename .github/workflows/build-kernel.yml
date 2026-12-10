@@ -6,7 +6,6 @@ on:
     branches: [ main ]
     paths:
       - 'devices/**'
-      - 'scripts/**'
       - '.github/workflows/build-kernel.yml'
 
 permissions:
@@ -14,9 +13,9 @@ permissions:
 
 jobs:
   kernel:
-    # Native arm64 runner (public repos: free). Same runner charli2014/e5 use.
+    # Native arm64 runner (public repos: free), same as charli2014/e5 use.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
+    timeout-minutes: 120
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
@@ -32,29 +31,34 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm make bc bison flex libssl-dev libelf-dev \
-            dwarves cpio lz4 gcc-aarch64-linux-gnu gcc libc6-dev python3 curl xz-utils busybox-static
+            dwarves cpio lz4 gcc libc6-dev python3 curl xz-utils busybox-static
 
+      # e5/T551M recipe: allnoconfig + known-good base + device fragment.
+      # NOT defconfig (generic defconfig trips the donor's broken SPRD MUSB path) and
+      # NO dtbs (the DTB comes from the device's own dtb_a partition at boot).
       - name: Configure and build kernel
         run: |
           set -euo pipefail
           cd linux-lts-e5
-          make ARCH=arm64 LLVM=1 defconfig
-          if [ -f "$GITHUB_WORKSPACE/devices/cp3nv1/kernel.fragment" ]; then
-            ./scripts/kconfig/merge_config.sh -m .config "$GITHUB_WORKSPACE/devices/cp3nv1/kernel.fragment"
-          fi
-          make ARCH=arm64 LLVM=1 -j"$(nproc)" olddefconfig
-          make ARCH=arm64 LLVM=1 -j"$(nproc)" Image modules dtbs
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 allnoconfig
+          ./scripts/kconfig/merge_config.sh -m .config \
+            "$GITHUB_WORKSPACE/devices/cp3nv1/base.config" \
+            "$GITHUB_WORKSPACE/devices/cp3nv1/kernel.fragment"
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
+          grep -q '^CONFIG_SCSI_UFS_SPRD_QOGIRN6PRO=y' .config || { echo '::error::UFS driver not enabled'; exit 1; }
+          grep -q '^CONFIG_ARCH_SPRD=y' .config || { echo '::error::ARCH_SPRD not enabled'; exit 1; }
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image modules
 
       - name: Stage artifacts
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT/dtbs" "$OUT/modules"
+          OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT/modules"
           cp linux-lts-e5/arch/arm64/boot/Image "$OUT/"
+          cp linux-lts-e5/.config "$OUT/config"
+          cp linux-lts-e5/include/config/kernel.release "$OUT/kernel.release" 2>/dev/null || true
           make -C linux-lts-e5 ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$OUT/modules" modules_install
-          find linux-lts-e5/arch/arm64/boot/dts -name '*.dtb' -exec cp {} "$OUT/dtbs/" \;
-          ( cd "$OUT/dtbs" && sha256sum *.dtb > SHA256SUMS || true )
           GITHUB_WORKSPACE="$GITHUB_WORKSPACE" OUT="$OUT" sh "$GITHUB_WORKSPACE/scripts/build-initramfs.sh"
-          ( cd "$OUT" && sha256sum Image initramfs.cpio.gz > SHA256SUMS.root || true )
+          ( cd "$OUT" && sha256sum Image initramfs.cpio.gz > SHA256SUMS.root )
 
       - name: Upload kernel artifact
         uses: actions/upload-artifact@v4
