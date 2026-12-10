@@ -62,9 +62,11 @@ static void sprd_dwc3_role_work(struct work_struct *work)
 		goto out;
 
 	if (!host && r->enabled) {
-		ret = regulator_disable(r->vbus);
-		if (ret)
-			goto fail;
+		if (r->vbus) {
+			ret = regulator_disable(r->vbus);
+			if (ret)
+				goto fail;
+		}
 		r->enabled = false;
 		/* Let our own VBUS fall before the PHY samples external power. */
 		msleep(50);
@@ -85,6 +87,11 @@ static void sprd_dwc3_role_work(struct work_struct *work)
 			goto out;
 		}
 		if (!dwc->xhci) {
+			ret = -ENODEV;
+			goto fail;
+		}
+		if (!r->vbus) {
+			/* CP3NV1: no boost regulator (see role_prepare). */
 			ret = -ENODEV;
 			goto fail;
 		}
@@ -158,10 +165,21 @@ static struct sprd_dwc3_role *sprd_dwc3_role_prepare(struct device *dev)
 	r->extcon = extcon_get_edev_by_phandle(dev, index);
 	if (IS_ERR(r->extcon))
 		return ERR_CAST(r->extcon);
-	/* Require the actual DT supply; a dummy regulator cannot power OTG. */
+	/* Require the actual DT supply; a dummy regulator cannot power OTG.
+	 * CP3NV1 (Coolpad Daguan 3) port: the vbus-supply regulator is provided
+	 * by the SGM41513 / ETA6937 charger ICs, whose drivers do not exist in
+	 * mainline. Their regulators therefore never register, and this call
+	 * would return -EPROBE_DEFER forever, keeping the whole USB controller
+	 * down ("Type-C resources unavailable", verified on the first trial
+	 * boot). Peripheral mode is powered by the host, so continue without
+	 * the boost regulator: gadget works, OTG host mode stays unavailable
+	 * until a charger driver is ported.
+	 */
 	r->vbus = devm_regulator_get_optional(dev, "vbus");
-	if (IS_ERR(r->vbus))
-		return ERR_CAST(r->vbus);
+	if (IS_ERR(r->vbus)) {
+		dev_warn(dev, "no vbus regulator (charger driver absent): gadget-only USB\n");
+		r->vbus = NULL;
+	}
 	r->phy = devm_usb_get_phy_by_phandle(dev, "usb-phy", 1);
 	if (IS_ERR(r->phy))
 		return ERR_CAST(r->phy);
