@@ -50,6 +50,9 @@ jobs:
       - name: Stage CP3NV1 USB stack (dwc3 role glue + SS PHY) into donor tree
         run: python3 "$GITHUB_WORKSPACE/devices/common/usb.py" linux-lts-e5
 
+      - name: Apply SIPA data-path fixes (e5 patch series)
+        run: python3 "$GITHUB_WORKSPACE/devices/common/sipa/sipa.py" linux-lts-e5
+
       - name: Fix same-dir angle includes (Unisoc vendor style)
         run: python3 "$GITHUB_WORKSPACE/scripts/fix-angle-includes.py" linux-lts-e5
 
