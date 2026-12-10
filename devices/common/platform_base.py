@@ -212,8 +212,15 @@ def apply(kernel):
                                     '\t/* Preserve the factory touch firmware. */')
     path.write_text(text)
 
-    # 17. Type-C CC policy (legacy UMP9620 topology; feeds the dwc3 role glue's extcon)
-    runpy.run_path(str(V / 'm8/typec-policy.py'))['apply'](kernel)
+    # 17. Type-C CC policy (legacy UMP9620 topology; feeds the dwc3 role glue's extcon).
+    #     Optional: the donor's sc27xx_typec.c differs from the m8-patched version (its IRQ
+    #     state-sample anchor is absent), so this is a best-effort enhancement. The vanilla
+    #     driver (CONFIG_USB_SC27XX_TYPEC=y) already registers the extcon the role glue needs;
+    #     this step only adds the role-policy sysfs/mutex refinements (host-mode work).
+    try:
+        runpy.run_path(str(V / 'm8/typec-policy.py'))['apply'](kernel)
+    except ValueError as exc:
+        print('WARN: typec CC policy not applied (%s); vanilla sc27xx_typec extcon is used' % exc)
 
 
 if __name__ == '__main__':
