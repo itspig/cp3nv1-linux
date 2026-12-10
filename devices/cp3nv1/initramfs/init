@@ -35,6 +35,7 @@ persist_log() {
 persist_log
 
 # --- USB gadget (DWC3, built-in): ACM serial console + NCM network ---
+# Set up before switch_root so the rootfs inherits a working ttyGS0/usb0.
 if [ -d /sys/kernel/config/usb_gadget ]; then
   G=/sys/kernel/config/usb_gadget/g1
   mkdir -p "$G" 2>/dev/null && cd "$G" || true
@@ -52,6 +53,29 @@ if [ -d /sys/kernel/config/usb_gadget ]; then
 fi
 ip link set usb0 up 2>/dev/null || true
 ip addr add 192.168.77.1/24 dev usb0 2>/dev/null || true
+
+# --- boot the installed rootfs on the userdata partition (sda72) -------------
+# Keep this before the diagnostic guard: when a rootfs is installed we hand over
+# to it instead of staying in the initramfs. switch_root must be called by PID 1,
+# which is this script (the interactive shell below is only a fallback).
+ROOTDEV=/dev/sda72
+ROOTMNT=/mnt/root
+mkdir -p "$ROOTMNT" 2>/dev/null
+if [ -b "$ROOTDEV" ] && mount -t ext4 -o rw "$ROOTDEV" "$ROOTMNT" 2>/dev/null; then
+  if [ -x "$ROOTMNT/sbin/init" ]; then
+    echo "rootfs: found on $ROOTDEV, switching root" >> "$LOG"
+    persist_log
+    mount --move /proc "$ROOTMNT/proc" 2>/dev/null
+    mount --move /sys  "$ROOTMNT/sys"  2>/dev/null
+    mount --move /dev  "$ROOTMNT/dev"  2>/dev/null
+    exec switch_root "$ROOTMNT" /sbin/init
+  fi
+  echo "rootfs: no /sbin/init on $ROOTDEV, staying in initramfs" >> "$LOG"
+  umount "$ROOTMNT" 2>/dev/null
+else
+  echo "rootfs: cannot mount $ROOTDEV, staying in initramfs" >> "$LOG"
+fi
+persist_log
 
 # --- trial guard: reboot unless the gadget enumerated (unattended self-heal) ---
 mkdir -p /run 2>/dev/null
