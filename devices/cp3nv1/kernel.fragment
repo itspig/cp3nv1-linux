@@ -2,3 +2,6 @@
 # (base.config = changxing60's known-good UMS9620/6.18.54 config, charli2014/e5-linux, MIT:
 #  UFS=SCSI_UFS_SPRD_QOGIRN6PRO, USB gadget ACM/NCM/ECM/RNDIS, ext4, initrd, devtmpfs already on)
 CONFIG_LOCALVERSION="-cp3nv1-bringup0"
+
+# USB (qogirn6pro legacy DT: dwc3-of-simple + role glue + UMS9620 SS PHY; staged by devices/common/usb.py)
+CONFIG_USB_SPRD_UMS9620_SSPHY=y
