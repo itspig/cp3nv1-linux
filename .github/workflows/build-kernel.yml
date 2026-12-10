@@ -82,6 +82,16 @@ jobs:
           GITHUB_WORKSPACE="$GITHUB_WORKSPACE" OUT="$OUT" sh "$GITHUB_WORKSPACE/scripts/build-initramfs.sh"
           ( cd "$OUT" && sha256sum Image initramfs.cpio.gz > SHA256SUMS.root )
 
+      - name: Upload minimal artifact (Image+busybox+config)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cp3nv1-min
+          path: |
+            ${{ runner.temp }}/out/Image
+            ${{ runner.temp }}/out/busybox
+            ${{ runner.temp }}/out/config
+          if-no-files-found: error
+
       - name: Upload kernel artifact
         uses: actions/upload-artifact@v4
         with:
