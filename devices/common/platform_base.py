@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-V = HERE / 'vendor'
+V = HERE / 'platform' / 'vendor'
 
 
 def apply(kernel):
