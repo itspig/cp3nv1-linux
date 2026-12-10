@@ -114,6 +114,24 @@ if [ ! -e /run/stay ]; then
 fi
 
 echo "=== CP3NV1 diagnostic initramfs up ==="
-if [ -c /dev/ttyGS0 ]; then setsid sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1 & fi
+
+# Consoles are respawned so that a killed shell (or a mistyped `exec`) can never
+# lock us out of the device again. Two independent paths: USB CDC-ACM + telnet.
+(
+  while :; do
+    if [ -c /dev/ttyGS0 ]; then
+      setsid sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1
+    fi
+    sleep 1
+  done
+) &
+
 telnetd -l /bin/sh -p 23 2>/dev/null || true
+(
+  while :; do
+    sleep 10
+    netstat -ltn 2>/dev/null | grep -q ':23 ' || telnetd -l /bin/sh -p 23 2>/dev/null
+  done
+) &
+
 exec /bin/sh -i
