@@ -39,6 +39,9 @@ jobs:
       - name: Stage Unisoc qogirn6pro UFS driver into donor tree
         run: python3 "$GITHUB_WORKSPACE/devices/common/ufs.py" linux-lts-e5
 
+      - name: Stage CP3NV1 platform base (clocks/pinctrl/power-domain/thermal/cpufreq)
+        run: python3 "$GITHUB_WORKSPACE/devices/common/platform.py" linux-lts-e5
+
       - name: Stage CP3NV1 USB stack (dwc3 role glue + SS PHY) into donor tree
         run: python3 "$GITHUB_WORKSPACE/devices/common/usb.py" linux-lts-e5
 
