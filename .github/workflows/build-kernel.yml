@@ -5,7 +5,12 @@ on:
   push:
     branches: [ main ]
     paths:
-      - 'devices/**'
+      # only changes that affect the kernel itself trigger a rebuild;
+      # initramfs/boot/scripts edits are packed locally by make-boot.py
+      - 'devices/cp3nv1/kernel.fragment'
+      - 'devices/cp3nv1/base.config'
+      - 'devices/common/**'
+      - 'scripts/build-initramfs.sh'
       - '.github/workflows/build-kernel.yml'
 
 permissions:

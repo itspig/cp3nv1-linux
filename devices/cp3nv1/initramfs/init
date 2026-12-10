@@ -24,6 +24,33 @@ fi
 ip link set usb0 up 2>/dev/null || true
 ip addr add 192.168.77.1/24 dev usb0 2>/dev/null || true
 
+# --- trial guard (unattended self-heal) -------------------------------------
+# The misc trial block gives Linux 2 tries: if a boot does not reach userspace the
+# NEXT boot rolls back to Android. A hung kernel never reboots on its own, so this
+# guard reboots unless the USB gadget actually enumerated (UDC state "configured").
+# Kernel panics are already covered by panic=10 in the built-in cmdline.
+mkdir -p /run 2>/dev/null
+GUARD=${CP3NV1_GUARD:-120}
+if [ ! -e /run/stay ]; then
+  (
+    n=0
+    while [ "$n" -lt "$GUARD" ]; do
+      for st in /sys/class/udc/*/state; do
+        [ -r "$st" ] || continue
+        if [ "$(cat "$st" 2>/dev/null)" = "configured" ]; then
+          echo "guard: UDC configured after ${n}s - staying up"
+          exit 0
+        fi
+      done
+      sleep 2
+      n=$((n + 2))
+    done
+    echo "guard: no USB enumeration within ${GUARD}s - rebooting so LK falls back to Android"
+    sync
+    reboot -f
+  ) &
+fi
+
 echo "================================================="
 echo " CP3NV1 diagnostic initramfs (mainline 6.18)"
 echo "================================================="
