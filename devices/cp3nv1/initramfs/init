@@ -5,6 +5,35 @@ mount -t sysfs sys /sys 2>/dev/null
 mount -t devtmpfs dev /dev 2>/dev/null
 mount -t configfs none /sys/kernel/config 2>/dev/null
 
+# --- diagnostics: collect everything we need to see why the boot failed -------
+LOG=/tmp/trial.log
+{
+  echo "CP3NV1-TRIAL-LOG-V2 $(date)"
+  uname -a
+  cat /proc/cmdline
+  echo "--- model ---"; cat /proc/device-tree/model 2>/dev/null; echo
+  echo "--- partitions ---"; cat /proc/partitions
+  echo "--- block ---"; ls /sys/class/block 2>/dev/null
+  echo "--- udc ---"; ls -l /sys/class/udc 2>/dev/null
+  for s in /sys/class/udc/*/state; do [ -r "$s" ] && echo "udc $s: $(cat "$s" 2>/dev/null)"; done
+  echo "--- extcon ---"
+  for d in /sys/class/extcon/*/; do
+    [ -r "${d}name" ] && echo "extcon ${d}: $(cat "${d}name") state=$(cat "${d}state" 2>/dev/null)"
+  done
+  echo "--- dmesg ---"; dmesg 2>/dev/null
+} > "$LOG" 2>&1
+
+# persist into the free tail of boot_b (48..64 MiB): 48MiB / 4096 = block 12288
+persist_log() {
+  [ -b /dev/sda37 ] || return 1
+  sz=$(wc -c < "$LOG" 2>/dev/null || echo 4096)
+  pad=$((4096 - sz % 4096))
+  [ "$pad" -eq 4096 ] && pad=0
+  [ "$pad" -gt 0 ] && dd if=/dev/zero bs=$pad count=1 >> "$LOG" 2>/dev/null
+  dd if="$LOG" of=/dev/sda37 bs=4096 seek=12288 2>/dev/null
+}
+persist_log
+
 # --- USB gadget (DWC3, built-in): ACM serial console + NCM network ---
 if [ -d /sys/kernel/config/usb_gadget ]; then
   G=/sys/kernel/config/usb_gadget/g1
@@ -24,43 +53,43 @@ fi
 ip link set usb0 up 2>/dev/null || true
 ip addr add 192.168.77.1/24 dev usb0 2>/dev/null || true
 
-# --- trial guard (unattended self-heal) -------------------------------------
-# The misc trial block gives Linux 2 tries: if a boot does not reach userspace the
-# NEXT boot rolls back to Android. A hung kernel never reboots on its own, so this
-# guard reboots unless the USB gadget actually enumerated (UDC state "configured").
-# Kernel panics are already covered by panic=10 in the built-in cmdline.
+# --- trial guard: reboot unless the gadget enumerated (unattended self-heal) ---
 mkdir -p /run 2>/dev/null
 GUARD=${CP3NV1_GUARD:-120}
 if [ ! -e /run/stay ]; then
   (
     n=0
     while [ "$n" -lt "$GUARD" ]; do
+      ok=""
       for st in /sys/class/udc/*/state; do
         [ -r "$st" ] || continue
-        if [ "$(cat "$st" 2>/dev/null)" = "configured" ]; then
-          echo "guard: UDC configured after ${n}s - staying up"
-          exit 0
-        fi
+        [ "$(cat "$st" 2>/dev/null)" = "configured" ] && ok=1 && break
       done
+      if [ -n "$ok" ]; then
+        echo "guard: UDC configured after ${n}s - staying up" >> "$LOG"
+        persist_log
+        exit 0
+      fi
       sleep 2
       n=$((n + 2))
     done
-    echo "guard: no USB enumeration within ${GUARD}s - rebooting so LK falls back to Android"
+    {
+      echo "===== guard timeout after ${GUARD}s ====="
+      echo "--- udc at timeout ---"; ls -l /sys/class/udc 2>/dev/null
+      for s in /sys/class/udc/*/state; do [ -r "$s" ] && echo "udc $s: $(cat "$s" 2>/dev/null)"; done
+      echo "--- extcon at timeout ---"
+      for d in /sys/class/extcon/*/; do
+        [ -r "${d}name" ] && echo "extcon ${d}: $(cat "${d}name") state=$(cat "${d}state" 2>/dev/null)"
+      done
+      echo "--- dmesg tail ---"; dmesg 2>/dev/null | tail -n 150
+    } >> "$LOG" 2>&1
+    persist_log
     sync
     reboot -f
   ) &
 fi
 
-echo "================================================="
-echo " CP3NV1 diagnostic initramfs (mainline 6.18)"
-echo "================================================="
-echo "--- kernel ---"; uname -a
-echo "--- /proc/partitions ---"; cat /proc/partitions
-echo "--- /sys/class/block ---"; ls /sys/class/block 2>/dev/null
-echo "--- storage dmesg (ufs/scsi/dwc3) ---"; dmesg 2>/dev/null | grep -i -e ufs -e scsi -e dwc3 | tail -n 40
-echo "--- device-tree model ---"; cat /proc/device-tree/model 2>/dev/null; echo
-
-# console shell over USB gadget serial, plus telnet over the NCM net
+echo "=== CP3NV1 diagnostic initramfs up ==="
 if [ -c /dev/ttyGS0 ]; then setsid sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1 & fi
 telnetd -l /bin/sh -p 23 2>/dev/null || true
 exec /bin/sh -i
