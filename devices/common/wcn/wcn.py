@@ -15,7 +15,8 @@ import subprocess
 import tempfile
 
 PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
-           Path(__file__).with_name('wcn-btwf-path.patch'))
+           Path(__file__).with_name('wcn-btwf-path.patch'),
+           Path(__file__).with_name('wcn-reset-fallback.patch'))
 
 
 def apply(kernel):
