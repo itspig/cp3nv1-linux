@@ -1,73 +1,8 @@
-diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-index 65e38f817..faf3e8623 100755
---- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-+++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -1180,43 +1180,23 @@ int sprd_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
- 		goto err;
- 	}
- 
--	/* Set WPS ie and SAE ie */
--	if (sme->ie_len > SPRD_MIN_IE_LEN) {
--		for (i = 0; i < sme->ie_len - SPRD_MIN_IE_LEN; i++) {
--			if (sme->ie[i] == 0xDD && sme->ie[i + 2] == 0x40 &&
--			    sme->ie[i + 3] == 0x45 && sme->ie[i + 4] == 0xDA &&
--			    sme->ie[i + 5] == 0x02) {
--				ie_set_flag = true;
--				ret = sprd_set_assocreq_ie(vif->priv, vif,
--							   sme->ie, i);
--				if (ret)
--					goto err;
--
--				ret = sprd_set_sae_ie(vif->priv, vif,
--						      sme->ie + i,
--						      (sme->ie_len - i));
--				if (ret)
--					goto err;
--			}
--		}
--
--		if (!ie_set_flag) {
--			netdev_info(ndev, "set assoc req ie, len %zx\n",
--				    sme->ie_len);
--
--			ret = sprd_set_assocreq_ie(vif->priv, vif, sme->ie,
--						   sme->ie_len);
--			if (ret)
--				goto err;
--		}
--	} else {
--		netdev_info(ndev, "set assoc req ie, len %zx\n", sme->ie_len);
--		ret = sprd_set_assocreq_ie(vif->priv, vif, sme->ie,
--					   sme->ie_len);
--
--		if (ret)
--			goto err;
--	}
-+	/*
-+	 * Do not send CMD_SET_IE on connect either.  Same firmware, same
-+	 * command, same silence as the scan path (see wcn-probereq-ie's
-+	 * scan.c hunk): the command times out, sc2355_assert_cmd() marks CP2
-+	 * asserted, and the recovery restarts the firmware in the middle of the
-+	 * association.  Measured 2026-12-12: "tx[CMD_SET_IE] / tx[CMD_CONNECT]"
-+	 * followed 5 ms later by "WCN Assert in cmd_tx.c line 2352", right as
-+	 * the supplicant reached 4WAY_HANDSHAKE.
-+	 *
-+	 * Nothing is lost for WPA2-PSK: these are optional WPS/SAE extras, and
-+	 * this firmware cannot do SAE at all (the SME is in the firmware and
-+	 * there is no authenticate command).  If a board turns up whose
-+	 * firmware answers CMD_SET_IE, gate this on a module parameter.
-+	 */
-+	if (sme->ie_len)
-+		netdev_dbg(ndev, "%s: ignoring %zu bytes of assoc IE\n",
-+			   __func__, (size_t)sme->ie_len);
- 
- 	con.wpa_versions = sprd_convert_wpa_version(sme->crypto.wpa_versions);
- 	netdev_info(ndev, "sme wpa_version:%#x, con.wpa_version:%#x, "
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
-index 838d9aaa7..1473c684c 100755
+index 224ed0376..4b6c06be2 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
-@@ -319,20 +319,24 @@ int sc2355_scan(struct wiphy *wiphy, struct cfg80211_scan_request *request)
+@@ -312,20 +312,24 @@ int sc2355_scan(struct wiphy *wiphy, struct cfg80211_scan_request *request)
  			wl_err("Failed to set random mac to STA!\n");
  	}
  
