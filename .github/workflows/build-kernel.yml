@@ -2,6 +2,11 @@ name: build-kernel
 
 on:
   workflow_dispatch:
+    inputs:
+      upload_kernel:
+        description: 'Also upload the 1.4 GB Image artifact (slow; only needed to flash by hand)'
+        type: boolean
+        default: false
   push:
     branches: [ main ]
     paths:
@@ -31,6 +36,9 @@ jobs:
           repository: Enceka/linux-lts-e5
           ref: '020b970e351eee3887e6caaf2d653926e7086e44'
           path: linux-lts-e5
+          # Pinned SHA, so history is dead weight: 78 s of the run was spent
+          # fetching it.
+          fetch-depth: 1
 
       - name: Install build tools
         run: |
@@ -59,7 +67,10 @@ jobs:
       - name: Configure ccache
         run: |
           ccache --set-config=max_size=8G
-          ccache --set-config=compression=true
+          # No compression on purpose: zstd costs the 4-core arm runner CPU
+          # on both store and load, which outweighs the smaller cache.  8 GB
+          # holds the whole object set uncompressed.
+          ccache --set-config=compression=false
           ccache --zero-stats >/dev/null
 
       # e5/T551M recipe: allnoconfig + known-good base + device fragment.
@@ -159,7 +170,13 @@ jobs:
           path: ~/.ccache
           key: ccache-kernel-${{ hashFiles('devices/cp3nv1/base.config', 'devices/cp3nv1/kernel.fragment', '.github/workflows/build-kernel.yml') }}-${{ github.run_id }}
 
+      # The .ko files already ship as Release assets, which the device fetches
+      # directly through gh-proxy in seconds.  Packing the 1.4 GB Image tree
+      # into an artifact cost ~3 minutes and several GB of billing per run for
+      # something we only want when a kernel has to be flashed by hand, so it is
+      # opt-in (workflow_dispatch with upload_kernel=true).
       - name: Upload minimal artifact (Image+busybox+config)
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_kernel == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: cp3nv1-min
@@ -170,6 +187,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload kernel artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_kernel == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: cp3nv1-kernel
