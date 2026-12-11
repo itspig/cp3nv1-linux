@@ -153,7 +153,9 @@ curl -L -O https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/
 | `wcn-btwf-path` | dtbo 的 `sprd,btwf-file-name` 为空 | 回退到 `/lib/firmware/wcnmodem.bin` |
 | `wcn-reset-fallback` | assert 事件没人消费，`hif->exit` 一直置位，之后每次 scan/tx 都失败 | 芯片整体 power-cycle 再重开命令通道 |
 | `wcn-scan-random-mac` | `CMD_RND_MAC`（id 64）只在随机化开启时才该发，固件从不回它 → 每次扫描超时 → assert → CP2 复位 | 关闭时直接跳过 |
-| `wcn-probereq-ie` | 上一条修好后前进了一步，改死在 `CMD_SET_IE`（id 25, reason 3, 响应超时） | 视为警告继续扫，不再 `goto err` |
+| `wcn-probereq-ie` | 上一条修好后前进了一步，改死在 `CMD_SET_IE`（id 25, reason 3, 响应超时） | **整条不发**：`sc2355_assert_cmd()` 在错误返回前就触发，"视为警告继续"救不了 |
+| `wcn-reset-fallback`（v2） | v1 在 `power_on` 前清 `hif->exit`/`cp_asserted`，导致 `hif->ops->reset()` 从不执行 → 每次扫描 `-ENOMEM` | **保持标志置位**，让 `power_on` 走完整 reset（刷 tx/rx 列表、`fw_awake=1`），结束后 `msleep(1500)` |
+| `wcn-sync-gap` | reset 后 `sprd_sync_version()` 立刻发命令，固件未监听 → 命令失败置 `cp_asserted=1` → `send_cmd_recv_rsp()` 在顶部就返回 `-EIO`，**所有恢复路径本身也是命令**，鸡生蛋死锁，-EIO 永久卡死 | `reset()` 与首次 sync 间插 `msleep(500)`。**500ms 是经验值无固件文档**；若仍 -EIO 应改模块参数按 500→1000→2000 阶梯 |
 
 ### 2.5 噪音，别追
 
@@ -169,6 +171,10 @@ sc2355_rx_rsp_process cid 0 recv rsp[CMD_DOWNLOAD_INI] status[SPRD_CMD_STATUS_UN
 在 known-good 内核上一样存在，**不是故障**。
 
 ### 2.6 STA 关联
+
+**当前状态（2026-12-11）**：`printk=4` 后扫描完全正常（38 BSS 单次扫全，零 assert），
+但关联死在 `cp_asserted=1` → 所有命令 `-EIO`（根因与修法见 §2.4 `wcn-sync-gap` 行）。
+修复模块在 `modules-0017c48`，**已构建、尚未装上手机**（机上仍是 `db2683c1` = `modules-dedca33`）。
 
 配置只放凭据在 `/etc/wpa_supplicant/wpa_supplicant.conf`（**不入仓库**）：
 
@@ -186,10 +192,31 @@ network={
 **约束（来自 mu300 同驱动同芯片的实测）**：
 
 - 只支持 **WPA2-PSK**。WPA3/SAE 会被拒（`status_code=1`），`iw phy` 列 `connect` 但**没有** `authenticate`
-  —— SME 在固件里。所以 WPA3-only 的 AP 连不上。
+  —— SME 在固件里。所以 WPA3-only 的 AP 连不上。**实测**：`get_capability key_mgmt` 报
+  `NONE IEEE8021X WPA-EAP WPA-PSK FT-PSK FT-EAP WPA-PSK-SHA256`，确认无 SAE。
+  家用 AP 若开 WPA3 或 WPA2/WPA3 混合且强制 SAE，需改成纯 WPA2-PSK。
 - **STA ↔ AP 是开机时一次性选择**，运行期只能一个方向：hostapd 能把 station 变成 AP，
   但 `iw dev wlan0 set type managed` 会被拒（`Invalid argument`）。
 - 删掉再重建接口会**把射频弄死到下个重启**（`failed to power on WCN!`）。
+
+### 2.7 `console_loglevel` 会改驱动超时（2026-12-11 实测定位）
+
+`common/cmd.h`：
+
+```c
+#define CMD_SCAN_WAIT_TIMEOUT   9000
+#define CMD_TIMEOUT_DEBUG_LEVEL 5000   // console_loglevel > 4 时用它
+```
+
+`loglevel=7`（调试时的常见值）→ **所有命令超时从 9s 砍到 5s** → `CMD_SCAN` 必超时 → 0 BSS → assert。
+这条伪装成"驱动坏了"浪费了数轮排查，实际一行修掉：
+
+```sh
+echo 4 > /proc/sys/kernel/printk
+```
+
+已持久化两处：`/etc/sysctl.conf`（`kernel.printk = 4 4 1 7`）+ `wifi-up` 加载模块前主动设。
+**判据**：设完立刻重扫，`scan_results` 应一次出 30+ BSS 且 dmesg 无新 assert。
 
 ## 3. 开机自启
 
@@ -197,11 +224,12 @@ network={
 | :--- | :--- | :--- | :--- |
 | `/etc/init.d/modem5g` | 95 | **已 enable** | 调 `gomodem.sh` 起 `modem_control` |
 | `/etc/init.d/bootwatchdog` | 15 | 已 enable | **仅当 `/root/bootslot.try` 存在**才后台起看门狗 |
-| `/etc/init.d/wifi-up` | — | **未 enable** | 等关联验证通过后再 enable |
+| `/etc/init.d/5gdata` | 99 | **已 enable，已验证** | procd `respawn 3600 5 0`，跑 `/root/5g-data.sh`；实机验证：开机→respawn→atd2 up→radio up→PDP 全自动 |
+| `/etc/init.d/wifi-up` | 99 | **已 enable** | 模块加载与 supplicant 自启正常；关联依赖 sync-gap 模块验证 |
 
-`wifi-up` 的行为：只加载一次 `wcn_bsp` → `sprd_wlan_combo`（**绝不 rmmod**），等 `wlan0`，
-`killall wpa_supplicant`，起 `wpa_supplicant -B -D nl80211`，轮询 `wpa_state=COMPLETED`（60×3s），
-最后 `udhcpc -i wlan0 -b`。
+`wifi-up` 的行为：`echo 4 > /proc/sys/kernel/printk`（**必须，见 §2.7**）→ `insmod` 两个模块（**绝不 rmmod**），
+等 `wlan0`，起 `wpa_supplicant -B -D nl80211 -s`（**没有 `-f`**，会打印帮助退出；日志走 logread），
+轮询 `wpa_state=COMPLETED`，最后 `udhcpc -i wlan0 -b`。
 
 ## 3b. AP 模式（`ap-up.sh`）
 
@@ -255,8 +283,12 @@ Enable-NetAdapter  -Name "..."
 netsh interface ip delete arpcache
 ```
 
-已封装为 `D:\Projects\Coolpad\ncmtol.ps1`。**这个坑伪装成"手机死了"出现过两次**——
-其实是 Windows 的重复/永久 ARP 条目，不是内核问题。
+**别用中文适配器名**：`Get-NetIPAddress -InterfaceAlias` 在中文适配器名上直接失败，
+用管道按描述匹配：`Get-NetAdapter | Where-Object InterfaceDescription -like '*UsbNcm*'`。
+封装好的修复脚本：`C:\Windows\Temp\ncmfix.ps1`（覆盖已存在文件要加 `--force`）。
+
+已封装为 `D:\Projects\Coolpad\ncmtol.ps1`。**这个坑伪装成"手机死了"出现过三次**（每次重启后复发）——
+其实是 Windows 的重复/永久 ARP 条目，不是内核问题。串口能回显就说明手机没死。
 
 ## 6. 常见误判清单
 
@@ -268,16 +300,22 @@ netsh interface ip delete arpcache
 | ping 手机 100% 丢包 | 手机死机 | Windows NCM TX wedge |
 | `Expand-Archive` 后模块"缺失" | 产物不全 | PowerShell 静默截断了 107k/1.4GB 的 zip |
 | `iw scan` 返回空 | 没扫到 | 驱动在 assert 循环，先杀掉 `wpa_supplicant` 看 delta |
+| 扫描全超时、0 BSS | 驱动坏 | `console_loglevel > 4` 把命令超时从 9s 砍到 5s（§2.7），`echo 4 > /proc/sys/kernel/printk` |
+| assert 后每次扫描 `-ENOMEM` (-12) | 内存不足 | `hif->exit`/`cp_asserted` 被提前清掉，`reset()` 没跑；保持标志置位让 `power_on` 全程走 |
+| assert 复位后永久 `-EIO` (-5) | 又坏了 | `cp_asserted` 在 sync 时被重置（固件未监听），命令路径顶部即拦截（§2.4 sync-gap） |
+| 串口只回显不执行 | 手机死机 | console 会话卡死（长命令折行后常见），长按电源重启；手机系统其实活着 |
+| 手机 `wget` 外网失败 `Operation not permitted` | 5G 坏了 | 默认路由在 usb0（无外网），走 §9 的主机 HTTP 服务 |
 
-## 7. 当前未完成项
+## 7. 当前未完成项（2026-12-11 21:00 更新）
 
-- **Wi-Fi STA 关联**：待装 `modules-3d37642` 的 `sprd_wlan_combo.ko`（含 `wcn-probereq-ie`）后验证。
-  这是当前唯一的阻塞项——它不通，`wifi-up` 不能 enable，AP 也不能上。
-- **`wifi-up` 的 enable**：等关联通过。
-- **`5g-data.sh` 整链复跑**：`pdp_addr` 已修（§1.3）并有单测守着，但尚未在实机上跑完整条链路。
+- **Wi-Fi STA 关联**：待装 `modules-0017c48` 的 `sprd_wlan_combo.ko`（含 `wcn-sync-gap`）后验证。
+  **这是唯一的阻塞项**——机上仍是旧模块 `db2683c1`；新模块下载与安装见 §9。
+  装后验证：`/root/wifi.log` 无 `cp_asserted`、scan 不返回 `-5`、`scan_results` 有 BSS。
 - **AP 模式**：脚本与测试已就绪（§3b），**实机未验证**。`CMD_START_AP` 在本机固件上是否回包是唯一未知项。
+  **必须等 STA 路径稳了再试**，否则又触发 assert 消耗排查轮次。
 - **5G 转 OpenWrt WAN**：从 `5g-data.sh` 手动路径改成 `/etc/config/network` 的 `sipa_eth0` + 防火墙区 masquerade。
-  不阻塞上面的项，可以并行做；但改 `/etc/config/network` 有断掉 `usb0` 管理通道的风险，要在串口在手时做。
+  不阻塞上面的项；但改 `/etc/config/network` 有断掉 `usb0` 管理通道的风险，要在串口在手时做。
+- **默认路由切 `sipa_eth0`**：同样是断 `usb0` 的风险项，当前刻意保留 `default via 192.168.77.2 dev usb0`。
 
 ## 8. CI 构建：缓存与 action 版本
 
@@ -348,4 +386,49 @@ gh api "repos/actions/checkout/contents/action.yml?ref=v5" --jq '.content' \
 - **纯脚本/文档改动和内核改动分开提交**，否则白跑一次 25 分钟
 - 已经在跑一个构建时，**别再推第二个内核改动**——两个 job 并行只会互相拖慢
 - 发现推错了/不需要了就取消：`gh run cancel <run-id>`（或用 `gh run list` 找到）
+  实例：两个内核构建并行时，旧的那个（代码已过时）就该 cancel，只留最新。
 
+### 8.4 砍固定开销（2026-12-11 实测三项，commit `75aaf63`）
+
+| 开销 | 实测 | 修法 |
+| :--- | :--- | :--- |
+| donor 全量 clone（pinned SHA，历史无用） | 78 s | `fetch-depth: 1` |
+| ccache zstd 压缩 | 4 核 arm runner 两头都费 CPU | `compression=false`（8G 装得下全部对象） |
+| 1.4 GB Image artifact 打包上传 | ~3 min，且模块已走 Release | 移到 `workflow_dispatch` 输入 `upload_kernel` 之后，push 构建不再传 |
+
+预期效果：ccache 首次填充那轮不提速（必然 miss）；后续只改驱动文件时命中率 80–90%，
+全量 ~17.5 min → **5–8 min**（arm runner 仅 4 核，链接/kallsyms 等非编译阶段不省）。
+**命中率数字待 `75aaf63` 这轮构建的 `ccache --show-stats` 实证**。
+
+
+## 9. 主机 ↔ 手机文件传输（唯一正路，别绕）
+
+**反例（踩过）**：直接在手机上 `wget` GitHub/gh-proxy。手机默认路由走 usb0（无外网），
+`wget` 报 `Operation not permitted`；绑 5G 源地址又踩 BusyBox wget 不支持 `--bind-address`、
+无 curl；临时改默认路由则把管理通道置于风险中。**整条路都是坑，不要走**。
+
+**正路**：MagicBook 上有常驻 HTTP 服务（NCM 主机侧 `192.168.77.2`）：
+
+```powershell
+python -m http.server 8899 --bind 192.168.77.2 --directory D:\Projects\Coolpad
+```
+
+手机串口里（usb0 本就是默认路由）：
+
+```sh
+wget -q -O /root/x.ko http://192.168.77.2:8899/x.ko
+```
+
+秒级完成，不耗 MagicBook 代理流量。模块先在主机侧下载好放进 `D:\Projects\Coolpad\`。
+
+## 10. 串口通道（唯一免认证入口，且有坑）
+
+- 端口 `COM6`，115200 8N1。主机侧助手：`C:\Windows\Temp\ser3.ps1`（`-Cmd` / `-Wait` / `-CtrlC`）。
+- **单行 ~200 字符被折行**：长 URL/长命令必须先写成 `/root/x.sh` 再 `. /root/x.sh` 执行，
+  否则折行后命令静默错乱。
+- **管道 `|` 靠不住**：串口输入里容易被拆坏，复杂查询拆成多条命令。
+- **会话会卡死**（只回显不执行，Ctrl-C 救不回）：恢复方式 = 长按电源键重启手机。
+  发生长命令折行后大概率触发。已发生两次。
+- MagicBook 上**没有**手机的 SSH 私钥，`ssh root@192.168.77.1` 是 `Permission denied`——
+  别在 SSH 上浪费时间；传文件走 §9，执行走串口。
+- 手机侧缺工具：无 `base64`/`od`/`diff`/`pkill`/`depmod`/`objcopy`/`curl`；有 `hexdump`。
