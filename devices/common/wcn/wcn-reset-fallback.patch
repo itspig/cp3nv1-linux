@@ -2,7 +2,7 @@ diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers
 index 97874c583..583cf3d07 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -276,6 +276,37 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
+@@ -276,6 +276,45 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
  		sprd_iface_report_assert_evt(priv);
  		schedule_delayed_work(&priv->reset_delay_work,
  				      msecs_to_jiffies(500));
@@ -21,9 +21,17 @@ index 97874c583..583cf3d07 100755
 +		 * re-scanned, then reopen the command path.
 +		 */
 +		wl_info("assert not consumed, power-cycling WCN and reopening the command path\n");
-+		hif->exit = 0;
-+		hif->cp_asserted = 0;
-+		hif->report_try = 0;
++		/*
++		 * Leave hif->exit and cp_asserted set while power-cycling.
++		 * sprd_hif_power_on() checks them itself, just before it syncs
++		 * the firmware version, and calls hif->ops->reset() - the only
++		 * thing that flushes the tx/rx lists, sets hang recovery to END
++		 * and puts fw_awake back to 1.  Clearing the flags here first
++		 * skipped all of that: the chip came back up but the command
++		 * path stayed half torn down, and every later command failed
++		 * with -ENOMEM (measured 2026-12-11, "hif->exit" spamming dmesg
++		 * with the chip freshly powered).
++		 */
 +		sprd_hif_power_off(hif);
 +		msleep(200);
 +		if (sprd_hif_power_on(hif))
