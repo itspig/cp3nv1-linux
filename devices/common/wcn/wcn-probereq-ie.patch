@@ -1,0 +1,20 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
+index 224ed0376..3ca4bf4df 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
+@@ -323,8 +323,14 @@ int sc2355_scan(struct wiphy *wiphy, struct cfg80211_scan_request *request)
+ 
+ 		ret = sprd_set_probereq_ie(priv, vif, request->ie,
+ 					   request->ie_len);
++		/*
++		 * The extra probe-request IE is an optimisation, not a
++		 * prerequisite: when the firmware ignores CMD_SET_IE the
++		 * command times out, asserts, and would abort a scan that has
++		 * nothing else wrong with it.  Warn and scan without it.
++		 */
+ 		if (ret)
+-			goto err;
++			wl_err("set probereq ie failed (%d), scanning without it\n", ret);
+ 	}
+ 
+ 	for (i = 0; i < request->n_channels; i++) {
