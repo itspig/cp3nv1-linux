@@ -16,7 +16,8 @@ import tempfile
 
 PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-btwf-path.patch'),
-           Path(__file__).with_name('wcn-reset-fallback.patch'))
+           Path(__file__).with_name('wcn-reset-fallback.patch'),
+           Path(__file__).with_name('wcn-scan-random-mac.patch'))
 
 
 def apply(kernel):
