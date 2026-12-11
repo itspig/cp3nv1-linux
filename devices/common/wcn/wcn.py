@@ -21,6 +21,21 @@ one let bring-up get further:
   wcn-scan-random-mac  CMD_RND_MAC is sent even when randomisation is off, and
                        this firmware never answers it, so every station scan
                        timed out, asserted, and reset the chip
+  wcn-probereq-ie      with randomisation fixed, scans got one step further and
+                       died on CMD_SET_IE instead (cmd_id 25, reason 3, response
+                       timeout).  Treat a refused probe-request IE as a warning
+                       and scan without it rather than failing the scan
+
+Two things about this firmware that cost a round each, so they are written down:
+
+  * The board config is wifi_board_config.xpe.ini, not wifi_board_config.ini.
+    Marlin3Lite AB (chip id 2, what this board reports) takes the "xpe" variant
+    in hw_param.c, and the stock Android dmesg says so in the same log line.
+    Pointing the driver at the plain .ini is not the fix it looks like.
+  * "recv rsp[CMD_DOWNLOAD_INI] status[SPRD_CMD_STATUS_UNKNOWN_ERROR]" is noise.
+    cmdevt_recv_rsp_timeout() reports whether a response arrived, not what it
+    said, so the remaining sections are still sent and nothing fails on it.
+    Chasing it wastes time; the scan path is where this board actually breaks.
 """
 from pathlib import Path
 import subprocess
