@@ -118,10 +118,10 @@ index 65e38f817..ce1380024 100755
  
  static void sprd_init_reset_delay_work(struct sprd_priv *priv)
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-index 4205e79ad..b01a42444 100644
+index 4205e79ad..cc8c952fe 100644
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -292,6 +292,128 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
+@@ -292,6 +292,135 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
  		hif->ops->download_hw_param(hif->priv);
  }
  
@@ -229,17 +229,24 @@ index 4205e79ad..b01a42444 100644
 +	if (hif->ops->reset)
 +		hif->ops->reset(hif);
 +	/*
-+	 * Order matters: CMD_SYNC_VERSION is a command, and a command sent
-+	 * before the MAC runs is exactly what asserts in cce_power.c.  Wait for
-+	 * the firmware's own loopcheck ack first, then sync.
++	 * Order matters twice over.
++	 *
++	 * The block has to stay until the firmware proves the MAC is up
++	 * (its loopcheck ack), because a command before that asserts in
++	 * cce_power.c.  But it has to come off BEFORE the commands that make
++	 * the restarted firmware usable: CMD_SYNC_VERSION and the board INI
++	 * download are ordinary commands, and send_cmd_recv_rsp() answers
++	 * -EBUSY for them while the block is set.  Measured 2026-12-12: with
++	 * the block held through them, CMD_DOWNLOAD_INI was refused 120 times
++	 * and the firmware then asserted in rf_mib_func.c ("MIN_MAJOR_INI_VER
++	 * <= major") on the next scan - it had no board INI at all.
 +	 */
 +	sprd_hif_wait_mac_up(ack_before);
-+	if (sprd_hif_sync_ready(hif)) {
-+		atomic_set(&hif->block_cmd_after_close, 0);
-+		return -EIO;
-+	}
-+	sprd_download_hw_param(hif);
 +	atomic_set(&hif->block_cmd_after_close, 0);
++
++	if (sprd_hif_sync_ready(hif))
++		return -EIO;
++	sprd_download_hw_param(hif);
 +	return 0;
 +
 +out_allow:
@@ -250,7 +257,7 @@ index 4205e79ad..b01a42444 100644
  static inline int sprd_hif_power_on(struct sprd_hif *hif)
  {
  	atomic_add(1, &hif->power_cnt);
-@@ -299,6 +421,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+@@ -299,6 +428,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
  	if (atomic_read(&hif->power_cnt) != 1)
  		return 0;
  
@@ -270,7 +277,7 @@ index 4205e79ad..b01a42444 100644
  	if (start_marlin(MARLIN_WIFI)) {
  		if (hif->cp_asserted) {
  			wl_info("%s start_marlin error but return true\n", __func__);
-@@ -313,14 +448,7 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+@@ -313,14 +455,7 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
  		return -ENODEV;
  	}
  
