@@ -25,6 +25,13 @@ CONFIG_UNISOC_SIPC_VIRT_BUS=y
 # (SIPA_RM_RES_CONS_WWAN_DL). Without it only UL is granted (state=2) and DL
 # stays released (ref 0, state 0): sipa_eth0 TX climbs, RX stays 0, every TCP
 # connect times out. Built as a module so it can be loaded once the CP is up.
+#
+# =m is enough -- allnoconfig + merge_config + olddefconfig keep it (verified),
+# and the .ko travels in the cp3nv1-kernel artifact. This is exactly the trap
+# commit 4e720b9 recorded for SIPC_VIRT_BUS ("was =m, unshipped"): a =m option
+# that is compiled but never installed fails silently at boot. The workflow now
+# asserts sipa-dele.ko / wcn_bsp.ko / sprd_wlan_combo.ko are present in the
+# artifact, so a missing one fails the build instead of the device.
 CONFIG_UNISOC_SIPA_DELEGATE=m
 
 # Wi-Fi: SC2355 (marlin3lite over SDIO). Both modules are shipped in the CI
