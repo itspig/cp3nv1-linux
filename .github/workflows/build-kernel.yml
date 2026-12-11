@@ -14,7 +14,7 @@ on:
       - '.github/workflows/build-kernel.yml'
 
 permissions:
-  contents: read
+  contents: write  # release asset upload for direct gh-proxy downloads
 
 jobs:
   kernel:
@@ -92,6 +92,32 @@ jobs:
           cp "$(command -v busybox)" "$OUT/busybox" && chmod +x "$OUT/busybox"
           GITHUB_WORKSPACE="$GITHUB_WORKSPACE" OUT="$OUT" sh "$GITHUB_WORKSPACE/scripts/build-initramfs.sh"
           ( cd "$OUT" && sha256sum Image initramfs.cpio.gz > SHA256SUMS.root )
+
+      # The board kernel has CONFIG_DEBUG_INFO_BTF off, but the modules built with
+      # LLVM still carry .BTF sections that the phone's modprobe rejects with
+      # "failed to validate module BTF: -22", and the phone has no objcopy to
+      # strip them itself.  Strip here with the toolchain we already have.
+      - name: Publish modules as release assets (direct gh-proxy download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          mkdir -p "$OUT/rel"
+          for m in sipa-dele sipa-sys sipa_usb wcn_bsp sprd_wlan_combo; do
+            src="$(find "$OUT/modules" -name "$m.ko" | head -1)"
+            [ -n "$src" ] || { echo "::error::$m.ko not found"; exit 1; }
+            llvm-objcopy --remove-section=.BTF --remove-section=.BTF.ext \
+              --remove-section=.BTF_ids "$src" "$OUT/rel/$m.ko"
+            echo "$m: $(stat -c%s "$OUT/rel/$m.ko") bytes (BTF stripped)"
+          done
+          TAG="modules-${GITHUB_SHA::7}"
+          gh release create "$TAG" --title "modules ${GITHUB_SHA::7}" \
+            --notes "BTF-stripped .ko files, direct-download via gh-proxy" --prerelease \
+            --target "$GITHUB_SHA" 2>/dev/null || true
+          gh release upload "$TAG" "$OUT/rel/"*.ko --clobber
+          echo "direct URL pattern:"
+          echo "  https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/download/$TAG/sprd_wlan_combo.ko"
 
       - name: Upload minimal artifact (Image+busybox+config)
         uses: actions/upload-artifact@v4
