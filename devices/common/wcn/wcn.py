@@ -9,6 +9,18 @@ it prints "(ignore)" and returns -EINVAL anyway.  wcn_bsp then stays in
 start_marlin ...") and no wlan0 ever appears.
 
 This makes both lookups genuinely optional, the way the log line promises.
+
+Three more fixes are stacked on top, each one uncovered only after the previous
+one let bring-up get further:
+
+  wcn-btwf-path        the dtbo's sprd,btwf-file-name is empty, so fall back to
+                       /lib/firmware/wcnmodem.bin instead of a block device
+                       path that does not exist on this board
+  wcn-reset-fallback   an unconsumed assert event used to leave the driver
+                       wedged with hif->exit set; power-cycle the chip instead
+  wcn-scan-random-mac  CMD_RND_MAC is sent even when randomisation is off, and
+                       this firmware never answers it, so every station scan
+                       timed out, asserted, and reset the chip
 """
 from pathlib import Path
 import subprocess
