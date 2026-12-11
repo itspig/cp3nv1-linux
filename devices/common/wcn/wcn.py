@@ -21,17 +21,22 @@ one let bring-up get further:
   wcn-scan-random-mac  CMD_RND_MAC is sent even when randomisation is off, and
                        this firmware never answers it, so every station scan
                        timed out, asserted, and reset the chip
-  wcn-sync-gap         after an assert the power_on path resets the command
-                       path and then immediately sends CMD_SYNC_VERSION; the
-                       firmware is not listening yet, the miss asserts again,
-                       and every later command returns -EIO.  Wait between the
-                       two.
   wcn-assert-recover   the unconsumed-assert recovery power-cycled the chip, but an
                        asserted firmware still answers the WCN BASE loopcheck, so
                        wcn_bsp never saw its download handshake and every later
                        power_on timed out.  Restart the firmware instead of the
-                       chip, and route power_on through the same path so nothing
-                       in the driver can reach the chip power cycle any more
+                       chip (this replaces wcn-sync-gap: waiting a fixed 500 ms
+                       between the reset and CMD_SYNC_VERSION is now a bounded
+                       wait on marlin_get_download_status()), run the restart
+                       outside hif->reset_lock (sc2355_reset takes it at its
+                       end; with the lock held the reset work deadlocked in D
+                       state for good, loadavg pinned at 1.00, and no assert
+                       ever recovered again), and clear the wcn_bsp card-dump
+                       flag first - the first assert sets it forever on
+                       OpenWrt (reset_dump defaults to "dump", nothing ever
+                       switches it to "reset"), and both start_marlin() and
+                       stop_marlin() refuse to run while it is set, so the
+                       restart silently did nothing
   wcn-probereq-ie      with randomisation fixed, scans got one step further and
                        hit CMD_SET_IE (cmd_id 25, reason 3, response timeout).
                        Ignoring the error was not enough - the assert fires
@@ -60,11 +65,10 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-reset-fallback.patch'),
            Path(__file__).with_name('wcn-scan-random-mac.patch'),
            Path(__file__).with_name('wcn-probereq-ie.patch'),
-           Path(__file__).with_name('wcn-sync-gap.patch'),
            Path(__file__).with_name('wcn-assert-recover.patch'))
 
 
-ALREADY_APPLIED_SIGNS = {'wcn-sync-gap', 'wcn-reset-fallback'}
+ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}
 
 
 def apply(kernel):
@@ -79,17 +83,12 @@ def apply(kernel):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((kernel/name).read_bytes())
         args = ['git', 'apply', '--whitespace=nowarn']
-        # Forward only, in order.  The reverse pass this used to do first (to
-        # make a partially patched tree look pristine) cannot work any more:
-        # wcn-assert-recover removes a block wcn-sync-gap added, so undoing
-        # sync-gap alone leaves that removal without its context and the
-        # forward pass then fails on a tree it has never seen.  A tree that is
-        # already patched is simply detected and left alone.  Two patches are
-        # then neither forward- nor reverse-applicable: sync-gap's context sits
-        # inside what assert-recover inserts, and reset-fallback's assert
-        # branch is rewritten by assert-recover.  So "not applicable either
-        # way" is the signature of its own output, and anything else is a
-        # donor revision this project does not know.
+        # Forward only, in order.  A tree that is already patched is detected
+        # and left alone: wcn-reset-fallback's assert branch is rewritten by
+        # wcn-assert-recover, so on this project's own output that patch is
+        # neither forward- nor reverse-applicable.  "Not applicable either
+        # way" for exactly that patch is the signature of an already patched
+        # tree; anything else is a donor revision this project does not know.
         def applicable(patch):
             for direction in (['--check'], ['--reverse', '--check']):
                 if subprocess.run(args + direction + [str(patch)], cwd=stage,

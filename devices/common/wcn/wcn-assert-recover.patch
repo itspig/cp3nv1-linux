@@ -1,117 +1,33 @@
---- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-+++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -292,8 +292,61 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
- 		hif->ops->download_hw_param(hif->priv);
- }
- 
-+/*
-+ * Reset the firmware, not the chip.
-+ *
-+ * A WCN assert leaves the CP2 firmware half alive: it still answers the WCN
-+ * BASE "at+loopcheck" heartbeat (dmesg: "rx:loopcheck_ack ... cp2_send"),
-+ * keeps its version string, and may even run its own recovery - and every one
-+ * of those is mistaken for recovery traffic by the firmware download wait in
-+ * wcn_bsp, so a power cycle here hangs instead of helping.  Stopping and
-+ * starting marlin again downloads a fresh image and restarts the firmware, and
-+ * power_cnt is left untouched so no callers see the interface go away.
-+ *
-+ * The monitor start_marlin started is restarted by pre_btwifi_download_sdio
-+ * once the image is running: CMD_SYNC_VERSION here first and the AT handshake
-+ * after it in sprd_hif_power_on().
-+ *
-+ * Both flags have to stay set until that point.  sprd_hif_post_init() takes
-+ * the "already registered" early return while a monitor exists, and
-+ * sprd_hif_power_on() only calls hif->ops->reset() - the only thing that
-+ * flushes the tx/rx lists and puts fw_awake/hang recovery back - while at
-+ * least one of them is set.
-+ */
-+static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
-+{
-+	wl_info("%s: restarting the WCN firmware to recover from the assert\n",
-+		__func__);
-+	if (stop_marlin(MARLIN_WIFI))
-+		wl_err("%s stop_marlin failed\n", __func__);
-+
-+	hif->exit = 1;
-+	hif->cp_asserted = 1;
-+	if (start_marlin(MARLIN_WIFI))
-+		return -ENODEV;
-+	if (sprd_hif_post_init(hif))
-+		return -ENODEV;
-+	if (hif->ops->reset)
-+		hif->ops->reset(hif);
-+	/*
-+	 * The firmware is loaded but not listening yet; without this the
-+	 * CMD_SYNC_VERSION below is missed, sc2355_assert_cmd() marks CP2
-+	 * asserted again, and every later command returns -EIO.  Measured
-+	 * 2026-12-11, this is what wcn-sync-gap.patch covers in power_on.
-+	 */
-+	msleep(500);
-+	if (sprd_sync_version(hif))
-+		return -EIO;
-+	sprd_download_hw_param(hif);
-+	return 0;
-+}
-+
- static inline int sprd_hif_power_on(struct sprd_hif *hif)
- {
-+	/* see sprd_hif_restart_fw(): reset the firmware, not the chip */
-+	if (unlikely(hif->exit) || unlikely(hif->cp_asserted))
-+		return sprd_hif_restart_fw(hif);
-+
- 	atomic_add(1, &hif->power_cnt);
- 
- 	if (atomic_read(&hif->power_cnt) != 1)
-@@ -318,19 +371,6 @@
- 		wl_err("assert happended! need reset paras!\n");
- 		if (hif->ops->reset)
- 			hif->ops->reset(hif);
--		/*
--		 * start_marlin() has just returned, so the firmware image is
--		 * loaded and running - but not yet listening.  The next thing this
--		 * function does is send CMD_SYNC_VERSION, and when the firmware
--		 * misses it, sc2355_assert_cmd() sets cp_asserted again right
--		 * after sc2355_reset() cleared it.  From then on every command
--		 * returns -EIO at the top of send_cmd_recv_rsp(), including the
--		 * ones a recovery would need, so nothing ever recovers.
--		 *
--		 * Measured 2026-12-11: after the reset the log stops at "sync log
--		 * status" and every scan fails with -EIO for the rest of the boot.
--		 */
--		msleep(500);
- 	}
- 
- 	if (sprd_sync_version(hif)) {
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+index 65e38f817..78ec4e836 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -278,43 +278,24 @@
+@@ -264,6 +264,7 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
+ 	struct sprd_priv *priv = container_of(work, struct sprd_priv,
+ 					      reset_delay_work.work);
+ 	struct sprd_hif *hif = &priv->hif;
++	bool need_restart;
+ 
+ 	mutex_lock(&hif->reset_lock);
+ 	/*
+@@ -276,47 +277,41 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
+ 		sprd_iface_report_assert_evt(priv);
+ 		schedule_delayed_work(&priv->reset_delay_work,
  				      msecs_to_jiffies(500));
- 	} else if (hif->cp_asserted) {
- 		/*
+-	} else if (hif->cp_asserted) {
+-		/*
 -		 * The assert event went nowhere: on OpenWrt wlan0 is driven
 -		 * without the vendor daemon that would answer it, so hif->exit
-+		 * Nobody consumed the assert event (on OpenWrt wlan0 is driven
-+		 * without the vendor daemon that would answer it), so hif->exit
- 		 * stays 1 and every scan/tx fails with "can not get msg:
+-		 * stays 1 and every scan/tx fails with "can not get msg:
 -		 * hif->exit" (-ENOMEM) or, once that is cleared, with the card
 -		 * already removed (-ENODEV).
-+		 * hif->exit".
- 		 *
+-		 *
 -		 * Recovery has to be a full power cycle.  wcn_reset_cp2()
 -		 * only powers the chip down and lets the reset notifier remove
 -		 * the SDIO card, which nobody brings back on this board.  Power
 -		 * off and on again through the hif layer so the card is
 -		 * re-scanned, then reopen the command path.
-+		 * Recovery is a firmware restart through the hif layer, which
-+		 * resets the command path, clears both flags and syncs the
-+		 * version.  It deliberately does NOT power-cycle the chip:
-+		 * measured 2026-12-11, an asserted firmware still answers the
-+		 * WCN BASE loopcheck ("rx:loopcheck_ack ... cp2_send"), and the
-+		 * download wait in wcn_bsp takes any such reply for the boot
-+		 * handshake of the image it is about to download - the chip was
-+		 * never reset, the handshake could not come, and every later
-+		 * power_on timed out instead ("marlin download timeout").
- 		 */
+-		 */
 -		wl_info("assert not consumed, power-cycling WCN and reopening the command path\n");
 -		/*
 -		 * Leave hif->exit and cp_asserted set while power-cycling.
@@ -137,9 +53,158 @@
 -		 * 20 ms after power_on hit exactly that assert.
 -		 */
 -		msleep(1500);
-+		wl_info("assert not consumed, restarting the WCN firmware\n");
-+		if (sprd_hif_restart_fw(hif))
-+			wl_err("WCN firmware restart after assert failed\n");
++		mutex_unlock(&hif->reset_lock);
++		return;
  	}
++
++	need_restart = hif->cp_asserted;
  	mutex_unlock(&hif->reset_lock);
++
++	if (!need_restart)
++		return;
++
++	/*
++	 * Nobody consumed the assert event (on OpenWrt wlan0 is driven
++	 * without the vendor daemon that would answer it), so hif->exit
++	 * stays 1 and every scan/tx fails with "can not get msg:
++	 * hif->exit".
++	 *
++	 * Recovery is a firmware restart through the hif layer, which
++	 * resets the command path, clears both flags and syncs the version.
++	 * It deliberately does NOT power-cycle the chip: measured
++	 * 2026-12-11, an asserted firmware still answers the WCN BASE
++	 * loopcheck ("rx:loopcheck_ack ... cp2_send"), and the download
++	 * wait in wcn_bsp takes any such reply for the boot handshake of
++	 * the image it is about to download - the chip was never reset,
++	 * the handshake could not come, and every later power_on timed out
++	 * instead ("marlin download timeout").
++	 *
++	 * The restart runs OUTSIDE hif->reset_lock: sc2355_reset() takes
++	 * that lock at its end, and calling it with the lock held deadlocks
++	 * this work for good (measured 2026-12-12, sysrq-w: the work in D
++	 * state at sc2355_reset+0x350, loadavg pinned at 1.00, and no
++	 * assert ever recovered again for the rest of the boot).
++	 */
++	wl_info("assert not consumed, restarting the WCN firmware\n");
++	if (sprd_hif_restart_fw(hif))
++		wl_err("WCN firmware restart after assert failed\n");
  }
+ 
+ static void sprd_init_reset_delay_work(struct sprd_priv *priv)
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+index 4205e79ad..311c33406 100644
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+@@ -292,6 +292,76 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
+ 		hif->ops->download_hw_param(hif->priv);
+ }
+ 
++/*
++ * Wait until the firmware is listening, then open the command path.
++ *
++ * The caller may be sprd_hif_power_on() on the first open, or the reset work
++ * after an assert, and either way the first command it sends is
++ * CMD_SYNC_VERSION.  A firmware that is loaded but not yet listening misses
++ * that command, sc2355_assert_cmd() marks CP2 asserted right after
++ * sc2355_reset() cleared it, and from then on every command returns -EIO at
++ * the top of send_cmd_recv_rsp().  A fixed sleep is a guess in both
++ * directions, so instead ask wcn_bsp whether the download has finished:
++ * marlin_get_download_status() is set only after check_cp_ready() saw
++ * SYNC_ALL_FINISHED, which is the firmware itself saying it is ready.
++ */
++static inline int sprd_hif_sync_ready(struct sprd_hif *hif)
++{
++	int i;
++
++	for (i = 0; i < 500 && !marlin_get_download_status(); i++)
++		msleep(10);
++
++	return sprd_sync_version(hif);
++}
++
++/*
++ * Reset the firmware, not the chip.
++ *
++ * A WCN assert leaves the CP2 firmware half alive: it still answers the WCN
++ * BASE "at+loopcheck" heartbeat (dmesg: "rx:loopcheck_ack ... cp2_send"),
++ * and that reply is mistaken for recovery traffic by the firmware download
++ * wait in wcn_bsp, so a chip power cycle here hangs instead of helping.
++ * Stopping and starting marlin again downloads a fresh image and restarts
++ * the firmware, and power_cnt is left untouched so no caller sees the
++ * interface go away.
++ *
++ * The first assert also sets wcn_bsp's card-dump flag (reset_dump defaults
++ * to "dump" and nothing on OpenWrt ever switches it to "reset", so
++ * wcn_dump_process() runs and the flag stays set forever), and both
++ * start_marlin() and stop_marlin() refuse to run while it is set - the
++ * restart silently did nothing until these two lines, measured 2026-12-12.
++ * The "rebootwcn" procfs handler in wcn_bsp does exactly the same thing.
++ *
++ * The caller must NOT hold hif->reset_lock: sc2355_reset() takes it at the
++ * end, and so does sprd_do_reset_delay_work() at the top (measured
++ * 2026-12-12: the reset work deadlocked there and stayed in D state with
++ * the lock held, loadavg pinned at exactly 1.00, and no assert ever
++ * recovered again).
++ */
++static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
++{
++	wl_info("%s: restarting the WCN firmware to recover from the assert\n",
++		__func__);
++	sprdwcn_bus_set_carddump_status(false);
++	marlin_set_download_status(0);
++	if (stop_marlin(MARLIN_WIFI))
++		wl_err("%s stop_marlin failed\n", __func__);
++
++	hif->exit = 1;
++	hif->cp_asserted = 1;
++	if (start_marlin(MARLIN_WIFI))
++		return -ENODEV;
++	if (sprd_hif_post_init(hif))
++		return -ENODEV;
++	if (hif->ops->reset)
++		hif->ops->reset(hif);
++	if (sprd_hif_sync_ready(hif))
++		return -EIO;
++	sprd_download_hw_param(hif);
++	return 0;
++}
++
+ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+ {
+ 	atomic_add(1, &hif->power_cnt);
+@@ -299,6 +369,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+ 	if (atomic_read(&hif->power_cnt) != 1)
+ 		return 0;
+ 
++	/*
++	 * An assert was not consumed (no vendor daemon on OpenWrt): the flags
++	 * are still set, so recover by restarting the firmware instead of
++	 * pretending a power cycle happened.  See sprd_hif_restart_fw().
++	 */
++	if (unlikely(hif->exit) || unlikely(hif->cp_asserted)) {
++		if (sprd_hif_restart_fw(hif)) {
++			atomic_sub(1, &hif->power_cnt);
++			return -EIO;
++		}
++		return 0;
++	}
++
+ 	if (start_marlin(MARLIN_WIFI)) {
+ 		if (hif->cp_asserted) {
+ 			wl_info("%s start_marlin error but return true\n", __func__);
+@@ -313,14 +396,7 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+ 		return -ENODEV;
+ 	}
+ 
+-	/* need reset hif->exit flag, if wcn reset happened */
+-	if (unlikely(hif->exit) || unlikely(hif->cp_asserted)) {
+-		wl_err("assert happended! need reset paras!\n");
+-		if (hif->ops->reset)
+-			hif->ops->reset(hif);
+-	}
+-
+-	if (sprd_sync_version(hif)) {
++	if (sprd_hif_sync_ready(hif)) {
+ 		if (hif->cp_asserted) {
+ 			wl_info("%s cmd_sync error but return true\n", __func__);
+ 			return 0;
