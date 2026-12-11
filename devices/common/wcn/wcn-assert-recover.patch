@@ -1,6 +1,26 @@
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -292,8 +292,61 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
+@@ -318,19 +371,6 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
+ 		wl_err("assert happended! need reset paras!\n");
+ 		if (hif->ops->reset)
+ 			hif->ops->reset(hif);
+-		/*
+-		 * start_marlin() has just returned, so the firmware image is
+-		 * loaded and running - but not yet listening.  The next thing this
+-		 * function does is send CMD_SYNC_VERSION, and when the firmware
+-		 * misses it, sc2355_assert_cmd() sets cp_asserted again right
+-		 * after sc2355_reset() cleared it.  From then on every command
+-		 * returns -EIO at the top of send_cmd_recv_rsp(), including the
+-		 * ones a recovery would need, so nothing ever recovers.
+-		 *
+-		 * Measured 2026-12-11: after the reset the log stops at "sync log
+-		 * status" and every scan fails with -EIO for the rest of the boot.
+-		 */
+-		msleep(500);
+ 	}
+ 
+ 	if (sprd_sync_version(hif)) {
+@@ -292,8 +278,61 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
  		hif->ops->download_hw_param(hif->priv);
  }
  
@@ -62,26 +82,6 @@
  	atomic_add(1, &hif->power_cnt);
  
  	if (atomic_read(&hif->power_cnt) != 1)
-@@ -318,19 +371,6 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
- 		wl_err("assert happended! need reset paras!\n");
- 		if (hif->ops->reset)
- 			hif->ops->reset(hif);
--		/*
--		 * start_marlin() has just returned, so the firmware image is
--		 * loaded and running - but not yet listening.  The next thing this
--		 * function does is send CMD_SYNC_VERSION, and when the firmware
--		 * misses it, sc2355_assert_cmd() sets cp_asserted again right
--		 * after sc2355_reset() cleared it.  From then on every command
--		 * returns -EIO at the top of send_cmd_recv_rsp(), including the
--		 * ones a recovery would need, so nothing ever recovers.
--		 *
--		 * Measured 2026-12-11: after the reset the log stops at "sync log
--		 * status" and every scan fails with -EIO for the rest of the boot.
--		 */
--		msleep(500);
- 	}
- 
- 	if (sprd_sync_version(hif)) {
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 @@ -278,43 +278,24 @@ static void sprd_do_reset_delay_work(struct work_struct *work)

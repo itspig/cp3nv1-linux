@@ -58,10 +58,13 @@ import tempfile
 PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-btwf-path.patch'),
            Path(__file__).with_name('wcn-reset-fallback.patch'),
-           Path(__file__).with_name('wcn-assert-recover.patch'),
            Path(__file__).with_name('wcn-scan-random-mac.patch'),
            Path(__file__).with_name('wcn-probereq-ie.patch'),
-           Path(__file__).with_name('wcn-sync-gap.patch'))
+           Path(__file__).with_name('wcn-sync-gap.patch'),
+           Path(__file__).with_name('wcn-assert-recover.patch'))
+
+
+ALREADY_APPLIED_SIGNS = {'wcn-sync-gap', 'wcn-reset-fallback'}
 
 
 def apply(kernel):
@@ -76,10 +79,30 @@ def apply(kernel):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((kernel/name).read_bytes())
         args = ['git', 'apply', '--whitespace=nowarn']
-        for patch in reversed(PATCHES):
-            if subprocess.run(args + ['--reverse', '--check', str(patch)],
-                              cwd=stage, capture_output=True).returncode == 0:
-                subprocess.run(args + ['--reverse', str(patch)], cwd=stage, check=True)
+        # Forward only, in order.  The reverse pass this used to do first (to
+        # make a partially patched tree look pristine) cannot work any more:
+        # wcn-assert-recover removes a block wcn-sync-gap added, so undoing
+        # sync-gap alone leaves that removal without its context and the
+        # forward pass then fails on a tree it has never seen.  A tree that is
+        # already patched is simply detected and left alone.  Two patches are
+        # then neither forward- nor reverse-applicable: sync-gap's context sits
+        # inside what assert-recover inserts, and reset-fallback's assert
+        # branch is rewritten by assert-recover.  So "not applicable either
+        # way" is the signature of its own output, and anything else is a
+        # donor revision this project does not know.
+        def applicable(patch):
+            for direction in (['--check'], ['--reverse', '--check']):
+                if subprocess.run(args + direction + [str(patch)], cwd=stage,
+                                  capture_output=True).returncode == 0:
+                    return True
+            return False
+        stuck = [patch.stem for patch in PATCHES if not applicable(patch)]
+        if set(stuck) <= ALREADY_APPLIED_SIGNS and (
+                stuck or not all(subprocess.run(args + ['--check', str(patch)],
+                                                cwd=stage, capture_output=True).returncode == 0
+                                 for patch in PATCHES)):
+            print('wcn: already applied')
+            return
         for patch in PATCHES:
             result = subprocess.run(args + ['--check', str(patch)], cwd=stage,
                                     capture_output=True, text=True)
