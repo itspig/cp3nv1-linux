@@ -1,0 +1,246 @@
+# CP3NV1 运维 SOP：5G 数据面与 Wi-Fi
+
+本文覆盖 CP3NV1（酷派大观3，UMS9620/qogirn6pro）在 OpenWrt 下把 5G 和 SC2355 Wi-Fi 带起来的
+**操作流程、开机自启服务、故障判定与回滚**。所有结论都在实机上验证过，日期标注在对应条目里。
+
+## 0. 先认环境
+
+| 项 | 值 |
+| :--- | :--- |
+| 内核 | `6.18.54-cp3nv1-bringup0+`（aarch64，arm64 armsr） |
+| 根分区 | `/dev/sda72`（ext4） |
+| boot 槽 | `boot_a`=`sda36`，`boot_b`=`sda37`（64 MiB，`ANDROID!` magic） |
+| 当前槽记录 | `/root/bootslot.ok`；试启动标记 `/root/bootslot.try` |
+| USB 网络 | 手机 `usb0` = `192.168.77.1/24`；主机 NCM = `192.168.77.2/24` |
+| 串口 | `/dev/ttyACM0`（**COM6**）115200 8N1，root shell |
+| 固件目录 | `/lib/firmware/`（**不是** `/usr/lib/firmware`，本 rootfs 没有那个路径） |
+
+**红线**
+
+- 不写 `misc`（sda2，私有 Unisoc 布局，全 `0xFF`，没有 AOSP `bootloader_control`）
+- 不碰 `/sys/kernel/config/usb_gadget/g1/UDC`
+- **绝不 `rmmod` WCN 模块**（`rmmod sprd_wlan_combo` → `Segmentation fault`，`wcn_bsp` refcount 变 `-1`，
+  reload 报 `Unknown symbol start_marlin`，只能重启恢复）
+- 手机没有 `objcopy` / `depmod` / `base64` / `diff` / `pkill` / `timeout`
+
+## 1. 5G 数据面
+
+### 1.1 结构（谁负责什么）
+
+```
+/etc/init.d/modem5g  (S95)  → /root/gomodem.sh  → modem_control（bionic chroot /opt/mu300/android）
+                                                  ↳ bind /proc/cmdline + " crystal=1"（DCXO 注入）
+/root/5g-data.sh            → /root/atd2（独占 /dev/wwan0at0）
+                            → PDP（CGDCONT/CGACT/CGDATA "M-ETHER"）
+                            → sipa_eth0 配址 + 策略路由
+```
+
+三条不能破的规则：
+
+1. **`atd2` 独占 `/dev/wwan0at0`**。CP 存活时关闭该 fd，CP 的 AT server 会静默到下次 CP 重启。
+   所有 AT 命令统一写 `/root/atd.cmd`，绝不另起第二个 daemon。
+2. **radio-on 序列只存在于一处**：`atd2` 的 `sfun` 模式
+   （`CFUN=0 → SFUN=2 → SPLBAND=1,… → SPLBAND=2,… → SFUN=4` → 等注册）。
+   在别处再跑一份会打架，历史上有过 CP 复位死循环。
+3. **不要发 `AT+CFUN=1`**。那是 AOSP 路径，vendor-RIL 走 `SFUN=2/4`。
+
+### 1.2 拉起
+
+```sh
+sh /root/5g-data.sh          # 日志 /root/data.log
+```
+
+成功的判定（**三层都要过**）：
+
+```sh
+grep -a 'sfun sequence complete' /root/atd.log   # 1. 序列跑完
+grep -a CGCONTRDP: /root/atd.log | tail -1        # 2. 拿到 PDP 地址
+ip -4 addr show sipa_eth0                         # 3. 地址落到接口上
+/root/tcpcli2 <addr> 223.5.5.5 443                # 4. 真数据（见下）
+```
+
+第 4 步的期望输出：
+
+```
+connected to 223.5.5.5:443 from 10.106.10.101
+--- reply (76 bytes) ---
+HTTP/1.0 400 Bad Request
+```
+
+`400` 是**正确**的——明文 HTTP 打到 HTTPS 端口，服务器就该这么回。**能收到它，就证明双向 IP 通路成立**。
+
+### 1.3 `pdp_addr` 那个坑（2026-12-11 实机踩过）
+
+`atd2` 写日志的格式是：
+
+```
+[2035] >> AT+SPACTCARD=0;+CGCONTRDP=1
++CGCONTRDP: 1,6,3gnet.mnc001.mcc460.gprs,10.106.10.101.255.0.0.0,,58.20.127.238,…
+```
+
+URC **接在命令回显后面**，不在行首。所以任何 `/^+CGCONTRDP:/` 形式的匹配都**永远匹配不到**，
+`pdp_addr()` 恒为空 → 脚本一直重跑 `pdp_up()` → **PDP 明明起来了，`sipa_eth0` 却一直 DOWN**。
+
+正确写法（已入仓库 `rootfs/overlay/root/5g-data.sh`，有单测 `tests/test_5g_data.py` 守着）：
+
+```sh
+grep -a CGCONTRDP: $ATD_LOG | tail -1 | cut -d: -f2 | cut -d, -f4 | cut -d. -f1-4
+```
+
+### 1.4 CP 通道静默时的恢复
+
+症状：`/root/atd.log` 反复出现
+`reopen (channel was silent; CP reset may have re-registered port)`，`atd2` 起不来。
+
+处理：重启 CP，**不要**去杀 `atd2` 试图绕开。
+
+```sh
+/etc/init.d/modem5g restart
+sleep 90            # 等 CP 起来
+sh /root/5g-data.sh
+```
+
+### 1.5 固件 ini 的正确选择（Wi-Fi 相关，但在这里记）
+
+板型配置是 **`wifi_board_config.xpe.ini`**，不是 `wifi_board_config.ini`。
+本机芯片是 Marlin3Lite **AB**（chip id 2），donor 树 `hw_param.c` 对 `WCN_CHIP_ID_AB` 走
+`SYSTEM_WIFI_XPE_CONFIG_FILE`，stock Android dmesg 里同一句日志也印证：
+
+```
+sc2355_get_nvm_table, chip id of marlin3 lite is 2, open wifi_board_config.xpe.ini
+```
+
+**别把它改成 `.ini`** —— 那看起来像修好了（文件存在、能解析），实际会给出错误的频率补偿 /
+rate-to-power / backoff 表。
+
+## 2. Wi-Fi（SC2355 / Marlin3Lite）
+
+### 2.1 模块加载序
+
+```sh
+insmod /lib/modules/$(uname -r)/wcn_bsp.ko
+insmod /lib/modules/$(uname -r)/sprd_wlan_combo.ko
+```
+
+`wcn_bsp` 必须先。加载后 `/sys/class/net/wlan0` 应出现。
+
+### 2.2 BTF 必须剥（否则模块拒绝加载）
+
+```bash
+aarch64-linux-gnu-objcopy --remove-section=.BTF --remove-section=.BTF.ext \
+                          --remove-section=.BTF_ids <module>.ko
+```
+
+不剥的表现：`failed to validate module [wcn_bsp] BTF: -22`，**模块被拒**。
+手机上没有 `objcopy`，所以剥的动作必须在构建侧或 KR 上做——现在 CI 已自动完成。
+
+### 2.3 取模块：gh-proxy 直连（不耗 MagicBook 代理流量）
+
+CI 已把 5 个模块发布为 release 资产（`modules-<sha7>`，prerelease）：
+
+```bash
+curl -L -O https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/download/modules-3d37642/sprd_wlan_combo.ko
+```
+
+实测 2026-12-11：`http=200 size=21673384 time=2.0s`。资产清单：
+`sipa-dele.ko sipa-sys.ko sipa_usb.ko sprd_wlan_combo.ko wcn_bsp.ko`。
+
+### 2.4 四个叠加的 bring-up 修复（顺序即发现顺序）
+
+| 补丁 | 症状 | 修法 |
+| :--- | :--- | :--- |
+| `wcn-pmu-apb` | `marlin_parse_dt()` 打 `(ignore)` 返回 `-EINVAL`，`wcn_bsp` 卡 `Loading`，`sprd_wlan_combo` 报 `Unknown symbol start_marlin` | 让 `syscon-pmu-apb` / `reg-m2-apb-xtl-wait-addr` 真正可选 |
+| `wcn-btwf-path` | dtbo 的 `sprd,btwf-file-name` 为空 | 回退到 `/lib/firmware/wcnmodem.bin` |
+| `wcn-reset-fallback` | assert 事件没人消费，`hif->exit` 一直置位，之后每次 scan/tx 都失败 | 芯片整体 power-cycle 再重开命令通道 |
+| `wcn-scan-random-mac` | `CMD_RND_MAC`（id 64）只在随机化开启时才该发，固件从不回它 → 每次扫描超时 → assert → CP2 复位 | 关闭时直接跳过 |
+| `wcn-probereq-ie` | 上一条修好后前进了一步，改死在 `CMD_SET_IE`（id 25, reason 3, 响应超时） | 视为警告继续扫，不再 `goto err` |
+
+### 2.5 噪音，别追
+
+```
+sc2355_rx_rsp_process cid 0 recv rsp[CMD_DOWNLOAD_INI] status[SPRD_CMD_STATUS_UNKNOWN_ERROR]
+```
+
+看着像致命错，其实不是：`cmdevt_recv_rsp_timeout()` 只报告"有没有收到响应"，不检查 status，
+所以后续段照常下发，日志里也不会出现 `download the third section of ini fail`。
+**这条追了半轮时间，结论是噪音**，真正的断点在扫描路径（`CMD_SET_IE`）。
+
+同理，SIPA 的 D 状态线程（`sipa-set-rps` / `sipa-free-1` / `sipa-fill-recv-1`）和 loadavg≈3
+在 known-good 内核上一样存在，**不是故障**。
+
+### 2.6 STA 关联
+
+配置只放凭据在 `/etc/wpa_supplicant/wpa_supplicant.conf`（**不入仓库**）：
+
+```
+network={
+    ssid="<SSID>"
+    psk="<PSK>"
+    key_mgmt=WPA-PSK
+    country=CN
+}
+```
+
+拉起：`sh /root/wifi-connect.sh`（日志 `/root/wifi.log`）。
+
+**约束（来自 mu300 同驱动同芯片的实测）**：
+
+- 只支持 **WPA2-PSK**。WPA3/SAE 会被拒（`status_code=1`），`iw phy` 列 `connect` 但**没有** `authenticate`
+  —— SME 在固件里。所以 WPA3-only 的 AP 连不上。
+- **STA ↔ AP 是开机时一次性选择**，运行期只能一个方向：hostapd 能把 station 变成 AP，
+  但 `iw dev wlan0 set type managed` 会被拒（`Invalid argument`）。
+- 删掉再重建接口会**把射频弄死到下个重启**（`failed to power on WCN!`）。
+
+## 3. 开机自启
+
+| 服务 | START | 状态 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `/etc/init.d/modem5g` | 95 | **已 enable** | 调 `gomodem.sh` 起 `modem_control` |
+| `/etc/init.d/bootwatchdog` | 15 | 已 enable | **仅当 `/root/bootslot.try` 存在**才后台起看门狗 |
+| `/etc/init.d/wifi-up` | — | **未 enable** | 等关联验证通过后再 enable |
+
+`wifi-up` 的行为：只加载一次 `wcn_bsp` → `sprd_wlan_combo`（**绝不 rmmod**），等 `wlan0`，
+`killall wpa_supplicant`，起 `wpa_supplicant -B -D nl80211`，轮询 `wpa_state=COMPLETED`（60×3s），
+最后 `udhcpc -i wlan0 -b`。
+
+## 4. 看门狗与回滚
+
+`boot_b` 是 64 MiB `ANDROID!`，当前 `bootslot.ok` = `boot_b`。
+`misc` 没有 A/B 重试计数，所以**回滚必须在用户态做**：
+
+1. 刷任何新 boot 前，先存 `bootslot.good.img` 并写 `bootslot.try` 把看门狗 arm 起来
+2. 新内核起不来 → 看门狗超时 → 回刷 `bootslot.good.img`
+3. 确认启动成功 → 删 `bootslot.try`，写 `bootslot.ok`
+
+**当前状态：`bootslot.try` 不存在，看门狗未 arm。** 所以现在死机不会自动回滚，需要人工断电。
+
+## 5. 主机侧：Windows NCM 每次重启后必做
+
+症状：Kali/Windows 侧 ping `192.168.77.1` 100% 丢包，但手机 `usb0` 地址正常、`rx` 在涨。
+
+```powershell
+Disable-NetAdapter -Name "..."
+Enable-NetAdapter  -Name "..."
+netsh interface ip delete arpcache
+```
+
+已封装为 `D:\Projects\Coolpad\ncmtol.ps1`。**这个坑伪装成"手机死了"出现过两次**——
+其实是 Windows 的重复/永久 ARP 条目，不是内核问题。
+
+## 6. 常见误判清单
+
+| 现象 | 不是 | 实际 |
+| :--- | :--- | :--- |
+| `CMD_DOWNLOAD_INI UNKNOWN_ERROR` | 致命错误 | 噪音，响应已到，流程继续 |
+| `marlin3 lite is 2, open …xpe.ini` | 配错文件 | **正确**的文件 |
+| loadavg ≈ 3、SIPA 线程 D 状态 | 系统卡死 | known-good 内核同样如此 |
+| ping 手机 100% 丢包 | 手机死机 | Windows NCM TX wedge |
+| `Expand-Archive` 后模块"缺失" | 产物不全 | PowerShell 静默截断了 107k/1.4GB 的 zip |
+| `iw scan` 返回空 | 没扫到 | 驱动在 assert 循环，先杀掉 `wpa_supplicant` 看 delta |
+
+## 7. 当前未完成项
+
+- Wi-Fi STA 关联：待装 `modules-3d37642` 的 `sprd_wlan_combo.ko`（含 `wcn-probereq-ie`）后验证
+- `wifi-up` 的 enable：等关联通过
+- AP 模式（hostapd + bridge + dnsmasq + NAT）：未开始；照 komari 里 CPE 节点（`sdxprairie`）的配置抄
+- 5G 从 `5g-data.sh` 手动路径转成 OpenWrt `/etc/config/network` 的 `sipa_eth0` WAN + 防火墙区
