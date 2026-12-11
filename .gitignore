@@ -5,3 +5,7 @@ linux-lts-e5/
 *.cpio.gz
 *.img
 !devices/**/*.img
+
+# Python bytecode from tests/
+__pycache__/
+*.pyc
