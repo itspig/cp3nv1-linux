@@ -1,0 +1,38 @@
+diff --git a/drivers/unisoc_platform/net/sipa_v3/sipa_core.c b/drivers/unisoc_platform/net/sipa_v3/sipa_core.c
+index eb1c22aa7..88a82246f 100644
+--- a/drivers/unisoc_platform/net/sipa_v3/sipa_core.c
++++ b/drivers/unisoc_platform/net/sipa_v3/sipa_core.c
+@@ -992,6 +992,17 @@ EXPORT_SYMBOL(sipa_get_ctrl_pointer);
+  * Pass in true or false to control the switch of ipa, because there is refcount
+  * in it, so true or false must be matched.
+  */
++static bool sipa_any_nic_open(struct sipa_plat_drv_cfg *ipa)
++{
++	int i;
++
++	for (i = 0; i < SIPA_NIC_MAX; i++) {
++		if (ipa->nic[i] && atomic_read(&ipa->nic[i]->status) == NIC_OPEN)
++			return true;
++	}
++	return false;
++}
++
+ int sipa_set_enabled(bool enable)
+ {
+ 	int ret = 0;
+@@ -1010,7 +1021,14 @@ int sipa_set_enabled(bool enable)
+ 		ipa->enable_cnt--;
+ 	}
+ 
+-	if (ipa->enable_cnt == 0)
++	/*
++	 * The CP delegate and the netdev paths each take their own reference; a
++	 * CP-initiated DISABLE can therefore drop the count to zero while
++	 * sipa_eth0 is still open, and the hardware then stops delivering the
++	 * WWAN downlink (TX climbs, RX stays 0).  Keep SIPA enabled while any
++	 * NIC is open.
++	 */
++	if (ipa->enable_cnt == 0 && !sipa_any_nic_open(ipa))
+ 		ret = sipa_hal_set_enabled(ipa->dev, false);
+ 	else if (ipa->enable_cnt == 1)
+ 		ret = sipa_hal_set_enabled(ipa->dev, true);
