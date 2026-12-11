@@ -37,6 +37,10 @@ one let bring-up get further:
                        switches it to "reset"), and both start_marlin() and
                        stop_marlin() refuse to run while it is set, so the
                        restart silently did nothing
+  wcn-npi-connect      the connect path sends an ACS NPI message
+                       (CMD_NPI_MSG) right before CMD_CONNECT as a workaround
+                       from an older firmware; this one asserts in cmd_tx.c
+                       line 2352 on it.  The NPI message is not sent any more.
   wcn-probereq-ie      with randomisation fixed, scans got one step further and
                        hit CMD_SET_IE (cmd_id 25, reason 3, response timeout).
                        Ignoring the error was not enough - the assert fires
@@ -65,7 +69,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-reset-fallback.patch'),
            Path(__file__).with_name('wcn-scan-random-mac.patch'),
            Path(__file__).with_name('wcn-probereq-ie.patch'),
-           Path(__file__).with_name('wcn-assert-recover.patch'))
+           Path(__file__).with_name('wcn-assert-recover.patch'),
+           Path(__file__).with_name('wcn-npi-connect.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}

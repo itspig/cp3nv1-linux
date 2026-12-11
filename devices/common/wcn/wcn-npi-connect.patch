@@ -1,0 +1,26 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+index ce1380024..c77785742 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -1310,9 +1310,20 @@ int sprd_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
+ 		}
+ 	}
+ 
+-	/* workround for bug 2242556/2262885, enable ACS before connect CMD */
++	/*
++	 * Do not send the ACS NPI message before CMD_CONNECT.  It is a
++	 * "workround for bug 2242556/2262885" from an older firmware, and it
++	 * goes out as CMD_NPI_MSG on the same command channel (see
++	 * sc2355_npi_send_recv).  This firmware asserts in cmd_tx.c line 2352
++	 * when it arrives: measured 2026-12-12, every connect went
++	 * REGISTER_FRAME / SET_IE / [NPI] / CONNECT and then "WCN Assert in
++	 * cmd_tx.c line 2352, 0" 2 ms after CONNECT, which restarts the
++	 * firmware mid-association and leaves EAPOL sending with hif->exit set.
++	 */
++	/*
+ 	if (priv->hif.hw_type == SPRD_HW_SC2355_SDIO)
+ 		sprd_npi_set_cca_param(priv, vif, SPRD_NPI_CMD_SET_FLAG_ACS);
++	*/
+ 
+ 	/* Set BSSID */
+ 	if (sme->bssid) {
