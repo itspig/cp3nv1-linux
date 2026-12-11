@@ -23,10 +23,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Checkout kernel donor (Enceka/linux-lts-e5)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: Enceka/linux-lts-e5
           ref: '020b970e351eee3887e6caaf2d653926e7086e44'
@@ -39,13 +39,21 @@ jobs:
             dwarves cpio lz4 gcc libc6-dev python3 curl xz-utils busybox-static
 
       # Kernel object cache: a typical fix touches one driver file, but a cold
-      # rebuild recompiles ~40k objects.  With ccache a warm run rebuilds only
-      # the changed file (plus relink): minutes instead of ~25.
+      # rebuild recompiles ~40k objects, which is the whole 25 minutes.  ccache
+      # keyed on the preprocessed source lets a warm run rebuild just the changed
+      # file and relink.
+      #
+      # One rolling cache, not one per commit: the key only changes when the
+      # toolchain or the config changes, so a run always restores the newest
+      # usable cache and save replaces it.  A per-commit key (the obvious first
+      # attempt) never restores what the previous run saved and keeps a full
+      # 8 GB cache for every commit until the repository hits its cache limit.
+      # ccache tolerates partial/parallel usage, so concurrent runs are fine.
       - name: Restore ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ~/.ccache
-          key: ccache-kernel-${{ github.sha }}
+          key: ccache-kernel-${{ hashFiles('devices/cp3nv1/base.config', 'devices/cp3nv1/kernel.fragment', '.github/workflows/build-kernel.yml') }}
           restore-keys: |
             ccache-kernel-
       - name: Configure ccache
@@ -140,14 +148,19 @@ jobs:
           echo "direct URL pattern:"
           echo "  https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/download/$TAG/sprd_wlan_combo.ko"
 
+      # Saved under a per-run key: cache/save refuses to overwrite an existing
+      # key, so reusing the restore key would silently skip the save whenever a
+      # cache for that config already existed.  The restore-keys prefix above
+      # still finds the newest one.
       - name: Save ccache
-        uses: actions/cache/save@v4
+        if: always()
+        uses: actions/cache/save@v5
         with:
           path: ~/.ccache
-          key: ccache-kernel-${{ github.sha }}
+          key: ccache-kernel-${{ hashFiles('devices/cp3nv1/base.config', 'devices/cp3nv1/kernel.fragment', '.github/workflows/build-kernel.yml') }}-${{ github.run_id }}
 
       - name: Upload minimal artifact (Image+busybox+config)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: cp3nv1-min
           path: |
@@ -157,7 +170,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload kernel artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: cp3nv1-kernel
           path: ${{ runner.temp }}/out
