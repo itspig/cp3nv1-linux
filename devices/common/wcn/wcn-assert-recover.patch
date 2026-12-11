@@ -92,10 +92,10 @@ index 65e38f817..78ec4e836 100755
  
  static void sprd_init_reset_delay_work(struct sprd_priv *priv)
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-index 4205e79ad..311c33406 100644
+index 4205e79ad..28415153f 100644
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -292,6 +292,76 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
+@@ -292,6 +292,111 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
  		hif->ops->download_hw_param(hif->priv);
  }
  
@@ -120,6 +120,33 @@ index 4205e79ad..311c33406 100644
 +		msleep(10);
 +
 +	return sprd_sync_version(hif);
++}
++
++/*
++ * Wait until the MAC layer is running, not just the image downloaded.
++ *
++ * marlin_get_download_status() says "the firmware image is written and its CPU
++ * released"; the MAC comes up later.  A command sent in between makes the
++ * firmware assert in cce_power.c ("WCN Assert in cce_power.c line 29,
++ * mac_power._is_running") - measured 2026-12-12, 0.5 s after a restart, which
++ * then loops: assert, restart, assert, every ~3 s, 56 times in one boot.
++ *
++ * The firmware answers "at+loopcheck" only once the MAC is up, and wcn_bsp
++ * counts those acks, so wait for the counter to move past the value it had
++ * when the restart began.  wcn_bsp starts loopcheck 2 s after the power-on and
++ * sends one every 5 s, so 12 s covers a whole round even when the first one is
++ * missed; on a healthy boot the ack arrives in about 2-3 s.
++ */
++static inline void sprd_hif_wait_mac_up(int ack_before)
++{
++	int i;
++
++	for (i = 0; i < 1200; i++) {
++		if (wcn_get_loopcheck_ack_count() != ack_before)
++			return;
++		msleep(10);
++	}
++	wl_err("%s: no loopcheck ack after 12 s\n", __func__);
 +}
 +
 +/*
@@ -148,6 +175,8 @@ index 4205e79ad..311c33406 100644
 + */
 +static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
 +{
++	int ack_before = wcn_get_loopcheck_ack_count();
++
 +	wl_info("%s: restarting the WCN firmware to recover from the assert\n",
 +		__func__);
 +	sprdwcn_bus_set_carddump_status(false);
@@ -163,6 +192,12 @@ index 4205e79ad..311c33406 100644
 +		return -ENODEV;
 +	if (hif->ops->reset)
 +		hif->ops->reset(hif);
++	/*
++	 * Order matters: CMD_SYNC_VERSION is a command, and a command sent
++	 * before the MAC runs is exactly what asserts in cce_power.c.  Wait for
++	 * the firmware's own loopcheck ack first, then sync.
++	 */
++	sprd_hif_wait_mac_up(ack_before);
 +	if (sprd_hif_sync_ready(hif))
 +		return -EIO;
 +	sprd_download_hw_param(hif);
@@ -172,7 +207,7 @@ index 4205e79ad..311c33406 100644
  static inline int sprd_hif_power_on(struct sprd_hif *hif)
  {
  	atomic_add(1, &hif->power_cnt);
-@@ -299,6 +369,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+@@ -299,6 +404,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
  	if (atomic_read(&hif->power_cnt) != 1)
  		return 0;
  
@@ -192,7 +227,7 @@ index 4205e79ad..311c33406 100644
  	if (start_marlin(MARLIN_WIFI)) {
  		if (hif->cp_asserted) {
  			wl_info("%s start_marlin error but return true\n", __func__);
-@@ -313,14 +396,7 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+@@ -313,14 +431,7 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
  		return -ENODEV;
  	}
  
@@ -208,3 +243,63 @@ index 4205e79ad..311c33406 100644
  		if (hif->cp_asserted) {
  			wl_info("%s cmd_sync error but return true\n", __func__);
  			return 0;
+diff --git a/drivers/unisoc_platform/sprdwcn/platform/loopcheck.c b/drivers/unisoc_platform/sprdwcn/platform/loopcheck.c
+index b18159b24..3272d137c 100644
+--- a/drivers/unisoc_platform/sprdwcn/platform/loopcheck.c
++++ b/drivers/unisoc_platform/sprdwcn/platform/loopcheck.c
+@@ -48,6 +48,23 @@ struct wcn_loopcheck {
+ 
+ static struct wcn_loopcheck loopcheck;
+ 
++/*
++ * Number of loopcheck AT commands the firmware has answered.
++ *
++ * The download flag only says the image is written; the MAC layer comes up
++ * later, and a command sent before it is running makes the firmware assert in
++ * cce_power.c ("mac_power._is_running").  A loopcheck ack is the firmware
++ * saying the MAC is up, so callers that need to know when it is safe to talk
++ * again (sprd_wlan_combo after a firmware restart) watch this.
++ */
++static atomic_t loopcheck_ack_cnt = ATOMIC_INIT(0);
++
++int wcn_get_loopcheck_ack_count(void)
++{
++	return atomic_read(&loopcheck_ack_cnt);
++}
++EXPORT_SYMBOL_GPL(wcn_get_loopcheck_ack_count);
++
+ #ifdef BUILD_WCN_PCIE
+ static int loopcheck_send_pcie(char *cmd, unsigned int len)
+ {
+@@ -212,6 +229,7 @@ static void loopcheck_work_queue(struct work_struct *work)
+ 			wcn_send_atcmd_unlock();
+ 			if (!test_bit(WCN_LOOPCHECK_OPEN, &loopcheck.status))
+ 				return;
++			atomic_inc(&loopcheck_ack_cnt);
+ 			if (loopcheck_cnt++ % 25 == 0) {
+ 				ktime_get_real_ts64(&ts);
+ 				ts.tv_sec -= sys_tz.tz_minuteswest * 60;
+diff --git a/drivers/unisoc_platform/sprdwcn/platform/wcn_procfs.h b/drivers/unisoc_platform/sprdwcn/platform/wcn_procfs.h
+index eced46bdd..1efc1f280 100644
+--- a/drivers/unisoc_platform/sprdwcn/platform/wcn_procfs.h
++++ b/drivers/unisoc_platform/sprdwcn/platform/wcn_procfs.h
+@@ -33,6 +33,7 @@ int proc_fs_init(void);
+ int mdbg_memory_alloc(void);
+ void proc_fs_exit(void);
+ int get_loopcheck_status(void);
++int wcn_get_loopcheck_ack_count(void);
+ void wakeup_loopcheck_int(void);
+ void loopcheck_ready_clear(void);
+ void loopcheck_ready_set(void);
+diff --git a/include/misc/marlin_platform.h b/include/misc/marlin_platform.h
+index 1f2cdec53..fa743042f 100644
+--- a/include/misc/marlin_platform.h
++++ b/include/misc/marlin_platform.h
+@@ -62,6 +62,7 @@ int stop_marlin(enum wcn_sub_sys subsys);
+ int open_power_ctl(void);
+ bool marlin_get_download_status(void);
+ void marlin_set_download_status(int f);
++int wcn_get_loopcheck_ack_count(void);
+ void marlin_chip_en(bool enable, bool reset);
+ int marlin_get_module_status(void);
+ int marlin_get_module_status_changed(void);
