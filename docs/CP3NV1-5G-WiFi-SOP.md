@@ -145,7 +145,7 @@ curl -L -O https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/
 实测 2026-12-11：`http=200 size=21673384 time=2.0s`。资产清单：
 `sipa-dele.ko sipa-sys.ko sipa_usb.ko sprd_wlan_combo.ko wcn_bsp.ko`。
 
-### 2.4 四个叠加的 bring-up 修复（顺序即发现顺序）
+### 2.4 叠加的 bring-up 修复（顺序即发现顺序，`wcn.py` 按此顺序套用）
 
 | 补丁 | 症状 | 修法 |
 | :--- | :--- | :--- |
@@ -155,7 +155,27 @@ curl -L -O https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/
 | `wcn-scan-random-mac` | `CMD_RND_MAC`（id 64）只在随机化开启时才该发，固件从不回它 → 每次扫描超时 → assert → CP2 复位 | 关闭时直接跳过 |
 | `wcn-probereq-ie` | 上一条修好后前进了一步，改死在 `CMD_SET_IE`（id 25, reason 3, 响应超时） | **整条不发**：`sc2355_assert_cmd()` 在错误返回前就触发，"视为警告继续"救不了 |
 | `wcn-reset-fallback`（v2） | v1 在 `power_on` 前清 `hif->exit`/`cp_asserted`，导致 `hif->ops->reset()` 从不执行 → 每次扫描 `-ENOMEM` | **保持标志置位**，让 `power_on` 走完整 reset（刷 tx/rx 列表、`fw_awake=1`），结束后 `msleep(1500)` |
-| `wcn-sync-gap` | reset 后 `sprd_sync_version()` 立刻发命令，固件未监听 → 命令失败置 `cp_asserted=1` → `send_cmd_recv_rsp()` 在顶部就返回 `-EIO`，**所有恢复路径本身也是命令**，鸡生蛋死锁，-EIO 永久卡死 | `reset()` 与首次 sync 间插 `msleep(500)`。**500ms 是经验值无固件文档**；若仍 -EIO 应改模块参数按 500→1000→2000 阶梯 |
+| `wcn-sync-gap`（已被下一条取代） | reset 后 `sprd_sync_version()` 立刻发命令，固件未监听 → 命令失败置 `cp_asserted=1` → `send_cmd_recv_rsp()` 在顶部就返回 `-EIO`，**所有恢复路径本身也是命令**，鸡生蛋死锁 | 原来用 `msleep(500)` 硬等；现由 `wcn-assert-recover` 的 `sprd_hif_sync_ready()` 统一等待（见下） |
+| `wcn-assert-recover` | ① `wcn-reset-fallback` 的芯片 power-cycle **永远完不成**：被 assert 的固件仍在回 `at+loopcheck`（`rx:loopcheck_ack ... cp2_send` 持续增长），`btwifi_download_firmware()` 把这一应答当成新镜像的握手 → 等不到真正握手 → 超时；随后 flags 被清、下一条命令（`CMD_SYNC_VERSION`）发出去 → 每 1 s 一条 `sc2355_send_cmd_recv_rsp CP2 assert`，永不退出。② 就算 restart 成功，"该等多久"也不该是常数 | `sprd_hif_restart_fw()`：**stop/start marlin 重启固件而不是芯片**，`power_cnt` 不动（调用方看不到接口消失），开头置位 `exit`/`cp_asserted` 让 `post_init`/`ops->reset()` 照常走；`sprd_hif_power_on()` 入口遇 flags 直接走这条路；首发命令前用 `sprd_hif_sync_ready()` 轮询 `marlin_get_download_status()`（wcn_bsp 在 `check_cp_ready()` 看到 `SYNC_ALL_FINISHED` 后才置位），上限 5 s |
+
+`wcn-reset-fallback` 的事件上报那一半保留，power-cycle 那一半由 `wcn-assert-recover` 取代。
+
+### 2.4b 社区对照：同类板子怎么解这个问题（2026-12-11 检索）
+
+| 来源 | 与我们的关系 |
+| :--- | :--- |
+| [armbian/uwe5622 PR #37](https://github.com/armbian/uwe5622/pull/37)（已合并） | 同一个 CP2 固件家族。结论与我们实测一致：assert 后**不能**靠"重新 probe 芯片"恢复，要做的是让固件重新起来；他们补的是复位后丢失的 ready 通知，并要求清 `carddump`/`dt_rw_fail` 才会重启成功 |
+| [armbian.build #11062](https://github.com/armbian/build/issues/11062) | 同芯片 5 GHz AP：hostapd 2.11 把 beacon 发了但不发 DS 元素 → 固件停发 beacon。我们 AP 这条路要盯 hostapd 版本 |
+| [Reinerost/UWE5622-OpenWrt-Driver](https://github.com/Reinerost/UWE5622-OpenWrt-Driver) | 同芯片在 OpenWrt + Linux 6.18.54 上 STA 关联、5 GHz AP 都能跑，说明**固件本身支持 STA 关联**，我们卡的是驱动时序不是固件能力。它对 `START_AP` 缺 DS 元素的处置与我们 vendor 树的 `sprd_add_ds_params()` 等价 |
+| [sudtanj/uwe5622-mainline ARCHITECTURE](https://github.com/sudtanj/uwe5622-mainline/blob/main/docs/ARCHITECTURE.md) | 把固件启动握手写清楚了：`SYNC_ADDR` 轮询 `0xF0F0F0F1`（等 cali）→ 写回 → `0xF0F0F0F2` → `check_cp_ready()` 等 `0xF0F0F0FF`；`check_cp_ready()` 超时会置 card-dump。这正是"不要硬等、要问固件"的依据 |
+| [mu300-linux](https://github.com/dikeckaan/mu300-linux)（我们抄的就是它） | 它的 20 多个 `wlan_combo-*.patch` 里**没有** assert 恢复，说明这条路它是靠 vendor 守护进程消费 assert 事件走的，我们无守护进程时得自己兜底 |
+
+**结论：不需要反编译原厂固件。** 社区一致的做法是把 `wcnmodem.bin` 当黑盒，绕开固件不回的
+命令（`CMD_RND_MAC`、`CMD_SET_IE`）、在复位后重启固件并等固件自报就绪。`系统备份26.2.1` 里
+也没有独立的 `odm.bin`（odm 在 `super.bin` 内），我们已从中取过的 `wcnmodem.bin` 与手机上运行的是同一份。
+反编译（IDA/Ghidra 解 CP2 镜像）只在一个场景才值得做：确认某条命令固件**为何**不回包，
+而那与打通路由无关。另外 `/proc/mdbg/` 里的 `rebootmarlin` 只是断电拉 CHIP_EN，属"复位芯片"，
+**不能**当本问题的恢复手段。
 
 ### 2.5 噪音，别追
 
