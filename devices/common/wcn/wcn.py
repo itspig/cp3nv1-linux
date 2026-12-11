@@ -21,6 +21,11 @@ one let bring-up get further:
   wcn-scan-random-mac  CMD_RND_MAC is sent even when randomisation is off, and
                        this firmware never answers it, so every station scan
                        timed out, asserted, and reset the chip
+  wcn-sync-gap         after an assert the power_on path resets the command
+                       path and then immediately sends CMD_SYNC_VERSION; the
+                       firmware is not listening yet, the miss asserts again,
+                       and every later command returns -EIO.  Wait between the
+                       two.
   wcn-probereq-ie      with randomisation fixed, scans got one step further and
                        hit CMD_SET_IE (cmd_id 25, reason 3, response timeout).
                        Ignoring the error was not enough - the assert fires
@@ -48,7 +53,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-btwf-path.patch'),
            Path(__file__).with_name('wcn-reset-fallback.patch'),
            Path(__file__).with_name('wcn-scan-random-mac.patch'),
-           Path(__file__).with_name('wcn-probereq-ie.patch'))
+           Path(__file__).with_name('wcn-probereq-ie.patch'),
+           Path(__file__).with_name('wcn-sync-gap.patch'))
 
 
 def apply(kernel):

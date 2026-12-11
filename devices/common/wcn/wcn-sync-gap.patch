@@ -1,0 +1,24 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+index 4205e79ad..d8f45a28e 100644
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+@@ -318,6 +318,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+ 		wl_err("assert happended! need reset paras!\n");
+ 		if (hif->ops->reset)
+ 			hif->ops->reset(hif);
++		/*
++		 * start_marlin() has just returned, so the firmware image is
++		 * loaded and running - but not yet listening.  The next thing this
++		 * function does is send CMD_SYNC_VERSION, and when the firmware
++		 * misses it, sc2355_assert_cmd() sets cp_asserted again right
++		 * after sc2355_reset() cleared it.  From then on every command
++		 * returns -EIO at the top of send_cmd_recv_rsp(), including the
++		 * ones a recovery would need, so nothing ever recovers.
++		 *
++		 * Measured 2026-12-11: after the reset the log stops at "sync log
++		 * status" and every scan fails with -EIO for the rest of the boot.
++		 */
++		msleep(500);
+ 	}
+ 
+ 	if (sprd_sync_version(hif)) {
