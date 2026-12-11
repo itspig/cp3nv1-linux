@@ -1,0 +1,38 @@
+From: cp3nv1-linux
+Subject: [PATCH] sprdwcn: really ignore a missing pmu_apb_gpr / xtl-wait-addr
+
+The vendor dtbo of some boards (Coolpad CP3NV1, marlin3lite over SDIO)
+has no sprd,syscon-pmu-apb phandle and no sprd,reg-m2-apb-xtl-wait-addr.
+marlin_parse_dt logged "ignore" and then returned -EINVAL anyway, so
+wcn_bsp stayed in Loading forever, sprd_wlan_combo could not resolve its
+symbols and there was no wlan0.
+
+Treat both as optional, as the log message already promises.
+
+--- a/drivers/unisoc_platform/sprdwcn/platform/wcn_boot.c
++++ b/drivers/unisoc_platform/sprdwcn/platform/wcn_boot.c
+@@ -1468,7 +1468,11 @@
+ 	if (IS_ERR(pmu_apb_gpr)) {
+ 		pr_err("%s:failed to find pmu_apb_gpr(26M)(ignore)\n",
+ 				__func__);
+-		return -EINVAL;
++		/* Some vendor dtbos (CP3NV1) carry no sprd,syscon-pmu-apb. The log
++		 * already says "ignore": really ignore it instead of failing the
++		 * whole probe, which left wcn_bsp stuck in "Loading" and wlan0
++		 * absent. */
++		return 0;
+ 	}
+ 	ret = regmap_read(pmu_apb_gpr, REG_PMU_APB_XTL_WAIT_CNT0,
+ 					&clk_wait_val);
+@@ -1477,8 +1481,9 @@
+ 	ret = of_property_read_u32(np, "sprd,reg-m2-apb-xtl-wait-addr",
+ 			&marlin2_clk_wait_reg);
+ 	if (ret) {
+-		pr_err("Did not find reg-m2-apb-xtl-wait-addr\n");
+-		return -EINVAL;
++		pr_err("%s:Did not find reg-m2-apb-xtl-wait-addr (ignored)\n",
++				__func__);
++		return 0;
+ 	}
+ 	pr_info("marlin2 clk reg is 0x%x\n", marlin2_clk_wait_reg);
+ 

@@ -53,6 +53,9 @@ jobs:
       - name: Apply SIPA data-path fixes (e5 patch series)
         run: python3 "$GITHUB_WORKSPACE/devices/common/sipa/sipa.py" linux-lts-e5
 
+      - name: Make WCN pmu_apb_gpr / xtl-wait-addr optional (CP3NV1 dtbo)
+        run: python3 "$GITHUB_WORKSPACE/devices/common/wcn/wcn.py" linux-lts-e5
+
       - name: Fix same-dir angle includes (Unisoc vendor style)
         run: python3 "$GITHUB_WORKSPACE/scripts/fix-angle-includes.py" linux-lts-e5
 

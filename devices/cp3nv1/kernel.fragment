@@ -20,3 +20,15 @@ CONFIG_UNISOC_SIPC_ZERO_COPY_SIPX=y
 CONFIG_UNISOC_SIPA_V3=y
 CONFIG_UNISOC_SIPA_ETH=y
 CONFIG_UNISOC_SIPC_VIRT_BUS=y
+
+# 5G data plane: the SIPA delegate is what asks the CP for the WWAN downlink
+# (SIPA_RM_RES_CONS_WWAN_DL). Without it only UL is granted (state=2) and DL
+# stays released (ref 0, state 0): sipa_eth0 TX climbs, RX stays 0, every TCP
+# connect times out. Built as a module so it can be loaded once the CP is up.
+CONFIG_UNISOC_SIPA_DELEGATE=m
+
+# Wi-Fi: SC2355 (marlin3lite over SDIO). Both modules are shipped in the CI
+# artifact and loaded after the vendor dtbo's sprd-marlin3 node is accepted
+# (devices/common/wcn/wcn.py makes pmu_apb_gpr optional for this board).
+CONFIG_UNISOC_WCN_BSP=m
+CONFIG_UNISOC_WLAN_COMBO=m
