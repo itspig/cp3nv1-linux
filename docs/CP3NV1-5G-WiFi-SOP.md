@@ -203,6 +203,37 @@ network={
 `killall wpa_supplicant`，起 `wpa_supplicant -B -D nl80211`，轮询 `wpa_state=COMPLETED`（60×3s），
 最后 `udhcpc -i wlan0 -b`。
 
+## 3b. AP 模式（`ap-up.sh`）
+
+**方向是单向的**：hostapd 一旦接管 `wlan0`，`iw dev wlan0 set type managed` 就会被拒（`Invalid argument`），
+删接口重建还会把射频弄死到下个重启。所以 `wifi-connect.sh`（STA）和 `ap-up.sh`（AP）**一次开机只能选一个**。
+
+```sh
+AP_PSK='<口令>' AP_SSID='CP3NV1' sh /root/ap-up.sh   # 日志 /root/ap.log
+```
+
+它做四件事：建 `br-ap`（`192.168.43.1/24`，把 `usb0` 也拉进去）→ 按序试 5 GHz 信道 → 起 `dnsmasq`
+→ 配 `MASQUERADE`（WAN 默认 `sipa_eth0`）。
+
+### 固件给的硬约束
+
+| 约束 | 后果 | 出处 |
+| :--- | :--- | :--- |
+| `{managed, AP} <= 1`，**只能一个 AP 接口** | 2.4G 和 5G 不能同时服务 | mu300 §23，`iw list` 实测 |
+| 5 GHz AP **仅限 36-48 / 149-165** | 其他信道 `CMD_START_AP` 返回 `NOT_SUPPORT` | 固件自己的 ACS 表 |
+| 信道取自 beacon 的 **DS Parameter Set** 元素 | 缺了则 HT/VHT 报 `NOT_SUPPORT`，非 HT 则不发 beacon | mu300 §23 |
+| **只支持 WPA2-PSK**，SAE 被拒 | WPA3-only 客户端连不上 | §2.6 |
+
+**DS 元素这条我们不用打补丁**：vendor 树自己就有 `sprd_add_ds_params()`（注释里带 bug 号
+`2722816 / 2652217`），上游 hostapd 在 5 GHz 省略该元素时它会补上。mu300 的
+`wlan_combo-5ghz-ap-ds-params.patch` 对我们是多余的——**别照抄**。
+
+### 已验证 / 未验证
+
+- ✅ 脚本逻辑：`tests/test_ap_up.py`（4 个用例，含"工具缺失时不能先动网桥"和"口令未设要先报"）
+- ❌ **实机未验证**：`CMD_START_AP` 在本机固件上是否回包、是否发 beacon，目前**没有任何证据**。
+  这是 AP 路线上唯一真正的未知项，也是前面 `CMD_RND_MAC`/`CMD_SET_IE` 连续栽两次的同类风险。
+
 ## 4. 看门狗与回滚
 
 `boot_b` 是 64 MiB `ANDROID!`，当前 `bootslot.ok` = `boot_b`。
@@ -240,7 +271,10 @@ netsh interface ip delete arpcache
 
 ## 7. 当前未完成项
 
-- Wi-Fi STA 关联：待装 `modules-3d37642` 的 `sprd_wlan_combo.ko`（含 `wcn-probereq-ie`）后验证
-- `wifi-up` 的 enable：等关联通过
-- AP 模式（hostapd + bridge + dnsmasq + NAT）：未开始；照 komari 里 CPE 节点（`sdxprairie`）的配置抄
-- 5G 从 `5g-data.sh` 手动路径转成 OpenWrt `/etc/config/network` 的 `sipa_eth0` WAN + 防火墙区
+- **Wi-Fi STA 关联**：待装 `modules-3d37642` 的 `sprd_wlan_combo.ko`（含 `wcn-probereq-ie`）后验证。
+  这是当前唯一的阻塞项——它不通，`wifi-up` 不能 enable，AP 也不能上。
+- **`wifi-up` 的 enable**：等关联通过。
+- **`5g-data.sh` 整链复跑**：`pdp_addr` 已修（§1.3）并有单测守着，但尚未在实机上跑完整条链路。
+- **AP 模式**：脚本与测试已就绪（§3b），**实机未验证**。`CMD_START_AP` 在本机固件上是否回包是唯一未知项。
+- **5G 转 OpenWrt WAN**：从 `5g-data.sh` 手动路径改成 `/etc/config/network` 的 `sipa_eth0` + 防火墙区 masquerade。
+  不阻塞上面的项，可以并行做；但改 `/etc/config/network` 有断掉 `usb0` 管理通道的风险，要在串口在手时做。
