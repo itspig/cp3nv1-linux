@@ -1,16 +1,17 @@
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-index 65e38f817..78ec4e836 100755
+index 65e38f817..ce1380024 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -264,6 +264,7 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
+@@ -264,6 +264,8 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
  	struct sprd_priv *priv = container_of(work, struct sprd_priv,
  					      reset_delay_work.work);
  	struct sprd_hif *hif = &priv->hif;
++	struct sprd_vif *vif, *tmp_vif;
 +	bool need_restart;
  
  	mutex_lock(&hif->reset_lock);
  	/*
-@@ -276,47 +277,41 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
+@@ -276,47 +278,66 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
  		sprd_iface_report_assert_evt(priv);
  		schedule_delayed_work(&priv->reset_delay_work,
  				      msecs_to_jiffies(500));
@@ -86,16 +87,41 @@ index 65e38f817..78ec4e836 100755
 +	 * assert ever recovered again for the rest of the boot).
 +	 */
 +	wl_info("assert not consumed, restarting the WCN firmware\n");
-+	if (sprd_hif_restart_fw(hif))
++	if (sprd_hif_restart_fw(hif)) {
 +		wl_err("WCN firmware restart after assert failed\n");
++		return;
++	}
++
++	/*
++	 * The firmware came back with no interface state, so the MAC is not
++	 * running and every command - including the supplicant's next scan -
++	 * asserts in cce_power.c ("mac_power._is_running").  Re-run what
++	 * iface_open() does after a power-on: uninit/init each vif, which is
++	 * what sends CMD_OPEN and powers the MAC.  Measured 2026-12-12: the
++	 * restart looped every 22 s for as long as nothing did this.
++	 */
++	/*
++	 * No list_lock here: sprd_init_fw() sends commands and sleeps, which
++	 * is not allowed under a spinlock.  sc2355_reset_self() walks the same
++	 * list the same way.
++	 */
++	list_for_each_entry_safe(vif, tmp_vif, &priv->vif_list, vif_node) {
++		if (!vif->ndev)
++			continue;
++		sprd_uninit_fw(vif);
++		if (sprd_init_fw(vif))
++			wl_err("%s: reopen %s failed\n", __func__, vif->name);
++		else
++			wl_info("%s: reopened %s\n", __func__, vif->name);
++	}
  }
  
  static void sprd_init_reset_delay_work(struct sprd_priv *priv)
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-index 4205e79ad..28415153f 100644
+index 4205e79ad..b01a42444 100644
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -292,6 +292,111 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
+@@ -292,6 +292,128 @@ static inline void sprd_download_hw_param(struct sprd_hif *hif)
  		hif->ops->download_hw_param(hif->priv);
  }
  
@@ -186,10 +212,20 @@ index 4205e79ad..28415153f 100644
 +
 +	hif->exit = 1;
 +	hif->cp_asserted = 1;
++	/*
++	 * Keep every other command out while the firmware restarts.  The
++	 * supplicant does not wait for us: it keeps scanning, and a CMD_SCAN
++	 * that lands in the window where the image is running but the MAC is
++	 * not makes the firmware assert in cce_power.c - measured 2026-12-12,
++	 * "sc2355_scan n_channels 1 / tx[CMD_SCAN]" 0.9 s after the restart,
++	 * then the assert 14 ms later.  block_cmd_after_close makes
++	 * send_cmd_recv_rsp() answer -EBUSY instead of talking to the chip.
++	 */
++	atomic_set(&hif->block_cmd_after_close, 1);
 +	if (start_marlin(MARLIN_WIFI))
-+		return -ENODEV;
++		goto out_allow;
 +	if (sprd_hif_post_init(hif))
-+		return -ENODEV;
++		goto out_allow;
 +	if (hif->ops->reset)
 +		hif->ops->reset(hif);
 +	/*
@@ -198,16 +234,23 @@ index 4205e79ad..28415153f 100644
 +	 * the firmware's own loopcheck ack first, then sync.
 +	 */
 +	sprd_hif_wait_mac_up(ack_before);
-+	if (sprd_hif_sync_ready(hif))
++	if (sprd_hif_sync_ready(hif)) {
++		atomic_set(&hif->block_cmd_after_close, 0);
 +		return -EIO;
++	}
 +	sprd_download_hw_param(hif);
++	atomic_set(&hif->block_cmd_after_close, 0);
 +	return 0;
++
++out_allow:
++	atomic_set(&hif->block_cmd_after_close, 0);
++	return -ENODEV;
 +}
 +
  static inline int sprd_hif_power_on(struct sprd_hif *hif)
  {
  	atomic_add(1, &hif->power_cnt);
-@@ -299,6 +404,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+@@ -299,6 +421,19 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
  	if (atomic_read(&hif->power_cnt) != 1)
  		return 0;
  
@@ -227,7 +270,7 @@ index 4205e79ad..28415153f 100644
  	if (start_marlin(MARLIN_WIFI)) {
  		if (hif->cp_asserted) {
  			wl_info("%s start_marlin error but return true\n", __func__);
-@@ -313,14 +431,7 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+@@ -313,14 +448,7 @@ static inline int sprd_hif_power_on(struct sprd_hif *hif)
  		return -ENODEV;
  	}
  
