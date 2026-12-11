@@ -26,6 +26,12 @@ one let bring-up get further:
                        firmware is not listening yet, the miss asserts again,
                        and every later command returns -EIO.  Wait between the
                        two.
+  wcn-assert-recover   the unconsumed-assert recovery power-cycled the chip, but an
+                       asserted firmware still answers the WCN BASE loopcheck, so
+                       wcn_bsp never saw its download handshake and every later
+                       power_on timed out.  Restart the firmware instead of the
+                       chip, and route power_on through the same path so nothing
+                       in the driver can reach the chip power cycle any more
   wcn-probereq-ie      with randomisation fixed, scans got one step further and
                        hit CMD_SET_IE (cmd_id 25, reason 3, response timeout).
                        Ignoring the error was not enough - the assert fires
@@ -52,6 +58,7 @@ import tempfile
 PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-btwf-path.patch'),
            Path(__file__).with_name('wcn-reset-fallback.patch'),
+           Path(__file__).with_name('wcn-assert-recover.patch'),
            Path(__file__).with_name('wcn-scan-random-mac.patch'),
            Path(__file__).with_name('wcn-probereq-ie.patch'),
            Path(__file__).with_name('wcn-sync-gap.patch'))
