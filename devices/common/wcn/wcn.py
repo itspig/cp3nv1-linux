@@ -14,12 +14,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-PATCH = Path(__file__).with_name('wcn-pmu-apb.patch')
+PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
+           Path(__file__).with_name('wcn-btwf-path.patch'))
 
 
 def apply(kernel):
     kernel = Path(kernel).resolve()
-    paths = sorted({line[6:] for line in PATCH.read_text().splitlines()
+    paths = sorted({line[6:] for patch in PATCHES
+                    for line in patch.read_text().splitlines()
                     if line.startswith('+++ b/')})
     with tempfile.TemporaryDirectory(prefix='e5-wcn-') as directory:
         stage = Path(directory)
@@ -28,15 +30,17 @@ def apply(kernel):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((kernel/name).read_bytes())
         args = ['git', 'apply', '--whitespace=nowarn']
-        if subprocess.run(args + ['--reverse', '--check', str(PATCH)],
-                          cwd=stage, capture_output=True).returncode == 0:
-            subprocess.run(args + ['--reverse', str(PATCH)], cwd=stage, check=True)
-        result = subprocess.run(args + ['--check', str(PATCH)], cwd=stage,
-                                capture_output=True, text=True)
-        if result.returncode:
-            raise ValueError('WCN source differs from the supported revision: '
-                             + result.stderr.strip())
-        subprocess.run(args + [str(PATCH)], cwd=stage, check=True)
+        for patch in reversed(PATCHES):
+            if subprocess.run(args + ['--reverse', '--check', str(patch)],
+                              cwd=stage, capture_output=True).returncode == 0:
+                subprocess.run(args + ['--reverse', str(patch)], cwd=stage, check=True)
+        for patch in PATCHES:
+            result = subprocess.run(args + ['--check', str(patch)], cwd=stage,
+                                    capture_output=True, text=True)
+            if result.returncode:
+                raise ValueError('WCN source differs from the supported revision: '
+                                 + result.stderr.strip())
+            subprocess.run(args + [str(patch)], cwd=stage, check=True)
         for name in paths:
             (kernel/name).write_bytes((stage/name).read_bytes())
     print('wcn: pmu_apb_gpr / xtl-wait-addr made optional')

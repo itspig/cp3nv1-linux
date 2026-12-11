@@ -1,0 +1,27 @@
+diff --git a/drivers/unisoc_platform/sprdwcn/platform/wcn_boot.c b/drivers/unisoc_platform/sprdwcn/platform/wcn_boot.c
+index 2644588b5..c8fa2b64d 100644
+--- a/drivers/unisoc_platform/sprdwcn/platform/wcn_boot.c
++++ b/drivers/unisoc_platform/sprdwcn/platform/wcn_boot.c
+@@ -1361,10 +1361,21 @@ static int marlin_parse_dt(struct platform_device *pdev)
+ 		(long)strlen(BTWF_FIRMWARE_PATH));
+ 	ret = of_property_read_string(np, "sprd,btwf-file-name",
+ 				      (const char **)&marlin_dev->btwf_path);
+-	if (!ret) {
++	/*
++	 * Some vendor dtbos (CP3NV1) carry the property with an empty value, so
++	 * BTWF_FIRMWARE_PATH stays empty and the boot then fails with
++	 * "No BTWF mem." / an assert while wlan0 comes up but cannot scan.
++	 * Fall back to the kernel firmware directory holding the file the odm
++	 * partition ships.
++	 */
++	if (!ret && marlin_dev->btwf_path && strlen(marlin_dev->btwf_path)) {
+ 		pr_info("btwf firmware name:%s\n", marlin_dev->btwf_path);
+ 		strcpy(BTWF_FIRMWARE_PATH, marlin_dev->btwf_path);
+ 		pr_info("BTWG path is %s\n", BTWF_FIRMWARE_PATH);
++	} else if (!strlen(BTWF_FIRMWARE_PATH)) {
++		strcpy(BTWF_FIRMWARE_PATH, "/lib/firmware/wcnmodem.bin");
++		ret = 0;
++		pr_info("btwf firmware name (fallback):%s\n", BTWF_FIRMWARE_PATH);
+ 	}
+ 
+ 	pr_info("BTWF_FIRMWARE_PATH2 len=%ld\n",
