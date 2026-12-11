@@ -278,3 +278,74 @@ netsh interface ip delete arpcache
 - **AP 模式**：脚本与测试已就绪（§3b），**实机未验证**。`CMD_START_AP` 在本机固件上是否回包是唯一未知项。
 - **5G 转 OpenWrt WAN**：从 `5g-data.sh` 手动路径改成 `/etc/config/network` 的 `sipa_eth0` + 防火墙区 masquerade。
   不阻塞上面的项，可以并行做；但改 `/etc/config/network` 有断掉 `usb0` 管理通道的风险，要在串口在手时做。
+
+## 8. CI 构建：缓存与 action 版本
+
+这两条是纯粹的时间浪费，各踩过一次，记在这里。
+
+### 8.1 必须开 ccache（否则每轮白等 25 分钟）
+
+一次驱动修复通常只改一两个 `.c` 文件，但**全量构建要重编约 4 万个对象**，
+这就是"每轮迭代 25-40 分钟"的全部来源。KR 本地构建并不更快（同为 ARM64），
+**瓶颈不在哪里编译，而在每次都从零编译**。
+
+正确的做法（已在 `.github/workflows/build-kernel.yml` 里）：
+
+```yaml
+- name: Restore ccache
+  uses: actions/cache/restore@v5
+  with:
+    path: ~/.ccache
+    key: ccache-kernel-${{ hashFiles('devices/cp3nv1/base.config',
+                                      'devices/cp3nv1/kernel.fragment',
+                                      '.github/workflows/build-kernel.yml') }}
+    restore-keys: |
+      ccache-kernel-
+```
+
+构建步骤里挂上 ccache——**注意 KBUILD 不接受 `LLVM=1` 配 `CC=`**，只能走 PATH：
+
+```sh
+export PATH="/usr/lib/ccache:$PATH"
+export CCACHE_CPP2=true        # ccache 文档给的 clang 模式 workaround
+make ARCH=arm64 LLVM=1 LLVM_IAS=1 -k -j"$(nproc)" Image modules
+```
+
+**缓存键只能有一个滚动键**，别按 commit 分：
+
+| 做法 | 后果 |
+| :--- | :--- |
+| `key: ccache-kernel-${{ github.sha }}` | 每个 commit 都是空缓存起步，只能靠 `restore-keys` 捞到旧的一份；**最新产物永远恢复不到** |
+| 同上 + `save` 同键 | `cache/save` **拒绝覆盖已存在的键**，于是有缓存时静默不保存；且每个 commit 留一份数 GB 缓存，很快撞到仓库上限 |
+| **一个配置派生键 + 运行时后缀** | 正确：只改驱动时键不变 → 直接命中；`save` 用 `-${run_id}` 后缀确保每次都写 |
+
+### 8.2 action 必须用 node24 版本（否则每轮刷弃用警告）
+
+之前全用 `@v4`，每次运行都刷 `Node.js 20 is deprecated`。各 action 换到 node24 的**首个**版本：
+
+| action | 弃用（node20） | 用这个（node24） |
+| :--- | :--- | :--- |
+| `actions/checkout` | v4 | **v5** |
+| `actions/cache/restore`、`actions/cache/save` | v4 | **v5** |
+| `actions/upload-artifact` | v4（v5 仍是 node20！） | **v6** |
+
+坑：**`upload-artifact@v5` 还是 node20**，要到 v6 才换 node24——只升"一个大版本"会继续报警。
+
+查某个版本跑在什么运行时上：
+
+```bash
+gh api "repos/actions/checkout/contents/action.yml?ref=v5" --jq '.content' \
+  | base64 -d | grep -m1 'using:'
+```
+
+三者输入参数都没变，升级是安全的。需要 runner >= 2.327.1（公共 runner 满足）。
+
+### 8.3 别让构建互相抢 runner
+
+提交到 `devices/common/**` 会触发构建，`rootfs/**`、`tests/**`、`docs/**` 不会。
+所以：
+
+- **纯脚本/文档改动和内核改动分开提交**，否则白跑一次 25 分钟
+- 已经在跑一个构建时，**别再推第二个内核改动**——两个 job 并行只会互相拖慢
+- 发现推错了/不需要了就取消：`gh run cancel <run-id>`（或用 `gh run list` 找到）
+
