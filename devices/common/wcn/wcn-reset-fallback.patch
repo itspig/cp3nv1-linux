@@ -1,36 +1,33 @@
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-index 97874c583..91f0f9a4b 100755
+index 97874c583..583cf3d07 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -15,6 +15,9 @@
- #include "iface.h"
- #include "report.h"
- #include "tdls.h"
-+
-+/* exported by the wcn_bsp platform layer (platform/reset.c) */
-+extern void wcn_reset_cp2(void);
- #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
- #include <linux/bitops.h>
- #endif
-@@ -276,6 +279,21 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
+@@ -276,6 +276,28 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
  		sprd_iface_report_assert_evt(priv);
  		schedule_delayed_work(&priv->reset_delay_work,
  				      msecs_to_jiffies(500));
 +	} else if (hif->cp_asserted) {
 +		/*
-+		 * The assert event went nowhere.  On OpenWrt wlan0 is driven
-+		 * without the vendor daemon that would call the reset ioctl, so
-+		 * hif->exit stays 1 and every scan/tx fails with
-+		 * "can not get msg: hif->exit" (-ENOMEM).  Clearing the flags
-+		 * alone is not enough: the chip itself is wedged and answers no
-+		 * command (CMD_RSP_TIMEOUT_ERROR), so reset CP2 as the assert
-+		 * handler would, then reopen the command path.
++		 * The assert event went nowhere: on OpenWrt wlan0 is driven
++		 * without the vendor daemon that would answer it, so hif->exit
++		 * stays 1 and every scan/tx fails with "can not get msg:
++		 * hif->exit" (-ENOMEM) or, once that is cleared, with the card
++		 * already removed (-ENODEV).
++		 *
++		 * Recovery has to be a full power cycle.  wcn_reset_cp2()
++		 * only powers the chip down and lets the reset notifier remove
++		 * the SDIO card, which nobody brings back on this board.  Power
++		 * off and on again through the hif layer so the card is
++		 * re-scanned, then reopen the command path.
 +		 */
-+		wl_info("assert not consumed, resetting CP2 and reopening the command path\n");
-+		wcn_reset_cp2();
++		wl_info("assert not consumed, power-cycling WCN and reopening the command path\n");
 +		hif->exit = 0;
 +		hif->cp_asserted = 0;
 +		hif->report_try = 0;
++		sprd_hif_power_off(hif);
++		msleep(200);
++		if (sprd_hif_power_on(hif))
++			wl_err("WCN power-on after assert failed\n");
  	}
  	mutex_unlock(&hif->reset_lock);
  }
