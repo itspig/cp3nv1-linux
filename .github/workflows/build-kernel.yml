@@ -35,8 +35,24 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm make bc bison flex libssl-dev libelf-dev \
+          sudo apt-get install -y clang lld llvm ccache make bc bison flex libssl-dev libelf-dev \
             dwarves cpio lz4 gcc libc6-dev python3 curl xz-utils busybox-static
+
+      # Kernel object cache: a typical fix touches one driver file, but a cold
+      # rebuild recompiles ~40k objects.  With ccache a warm run rebuilds only
+      # the changed file (plus relink): minutes instead of ~25.
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-kernel-${{ github.sha }}
+          restore-keys: |
+            ccache-kernel-
+      - name: Configure ccache
+        run: |
+          ccache --set-config=max_size=8G
+          ccache --set-config=compression=true
+          ccache --zero-stats >/dev/null
 
       # e5/T551M recipe: allnoconfig + known-good base + device fragment.
       # NOT defconfig (generic defconfig trips the donor's broken SPRD MUSB path) and
@@ -70,7 +86,12 @@ jobs:
           make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
           grep -q '^CONFIG_SCSI_UFS_SPRD_QOGIRN6PRO=y' .config || { echo '::error::UFS driver not enabled'; exit 1; }
           grep -q '^CONFIG_ARCH_SPRD=y' .config || { echo '::error::ARCH_SPRD not enabled'; exit 1; }
+          # ccache: KBUILD rejects plain CC= with LLVM=1, so prepend it in PATH.
+          export PATH="/usr/lib/ccache:$PATH"
+          export CCACHE_CPP2=true
+          ccache -s >/dev/null
           make ARCH=arm64 LLVM=1 LLVM_IAS=1 -k -j"$(nproc)" Image modules
+          ccache --show-stats
 
       - name: Stage artifacts
         run: |
@@ -118,6 +139,12 @@ jobs:
           gh release upload "$TAG" "$OUT/rel/"*.ko --clobber
           echo "direct URL pattern:"
           echo "  https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/download/$TAG/sprd_wlan_combo.ko"
+
+      - name: Save ccache
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-kernel-${{ github.sha }}
 
       - name: Upload minimal artifact (Image+busybox+config)
         uses: actions/upload-artifact@v4
