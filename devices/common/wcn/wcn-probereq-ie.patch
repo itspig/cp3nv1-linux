@@ -1,20 +1,43 @@
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
-index 224ed0376..3ca4bf4df 100755
+index 224ed0376..4b6c06be2 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/scan.c
-@@ -323,8 +323,14 @@ int sc2355_scan(struct wiphy *wiphy, struct cfg80211_scan_request *request)
- 
- 		ret = sprd_set_probereq_ie(priv, vif, request->ie,
- 					   request->ie_len);
-+		/*
-+		 * The extra probe-request IE is an optimisation, not a
-+		 * prerequisite: when the firmware ignores CMD_SET_IE the
-+		 * command times out, asserts, and would abort a scan that has
-+		 * nothing else wrong with it.  Warn and scan without it.
-+		 */
- 		if (ret)
--			goto err;
-+			wl_err("set probereq ie failed (%d), scanning without it\n", ret);
+@@ -312,20 +312,24 @@ int sc2355_scan(struct wiphy *wiphy, struct cfg80211_scan_request *request)
+ 			wl_err("Failed to set random mac to STA!\n");
  	}
  
+-	/* set WPS ie */
+-	if (request->ie_len > 0) {
+-		if (request->ie_len > SPRD_MAX_SCAN_REQ_IE_LEN) {
+-			netdev_err(vif->ndev, "%s invalid len: %zu\n", __func__,
+-				   request->ie_len);
+-			ret = -EOPNOTSUPP;
+-			goto err;
+-		}
+-
+-		ret = sprd_set_probereq_ie(priv, vif, request->ie,
+-					   request->ie_len);
+-		if (ret)
+-			goto err;
+-	}
++	/*
++	 * CMD_SET_IE is deliberately not sent.  This firmware never answers it:
++	 * the command times out, sc2355_assert_cmd() marks CP2 as asserted, and
++	 * the recovery path power-cycles the chip - which aborts whatever the
++	 * scan was for.  Ignoring the failure is not enough, because the assert
++	 * has already happened by the time the error returns; the timeout itself
++	 * has to be avoided.
++	 *
++	 * Nothing useful is lost: the scan still returns every BSS it hears.
++	 * Measured on 2026-12-11, a scan without the extra IE found the target
++	 * network on 5745 MHz and 2472 MHz straight away.
++	 *
++	 * If a board turns up whose firmware does answer CMD_SET_IE, gate this on
++	 * a module parameter instead of restoring it unconditionally.
++	 */
++	if (request->ie_len > SPRD_MAX_SCAN_REQ_IE_LEN)
++		netdev_dbg(vif->ndev, "%s: ignoring %zu bytes of scan IE\n",
++			   __func__, request->ie_len);
+ 
  	for (i = 0; i < request->n_channels; i++) {
+ 		switch (request->channels[i]->hw_value) {

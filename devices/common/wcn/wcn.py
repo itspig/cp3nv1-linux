@@ -22,9 +22,12 @@ one let bring-up get further:
                        this firmware never answers it, so every station scan
                        timed out, asserted, and reset the chip
   wcn-probereq-ie      with randomisation fixed, scans got one step further and
-                       died on CMD_SET_IE instead (cmd_id 25, reason 3, response
-                       timeout).  Treat a refused probe-request IE as a warning
-                       and scan without it rather than failing the scan
+                       hit CMD_SET_IE (cmd_id 25, reason 3, response timeout).
+                       Ignoring the error was not enough - the assert fires
+                       before the error is returned, so the chip still gets
+                       power-cycled and any association in flight dies.  The
+                       command is not sent at all now, which costs nothing: a
+                       scan without the extra IE still returns every BSS
 
 Two things about this firmware that cost a round each, so they are written down:
 
