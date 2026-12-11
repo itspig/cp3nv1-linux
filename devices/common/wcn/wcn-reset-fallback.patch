@@ -2,7 +2,7 @@ diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers
 index 97874c583..583cf3d07 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -276,6 +276,28 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
+@@ -276,6 +276,37 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
  		sprd_iface_report_assert_evt(priv);
  		schedule_delayed_work(&priv->reset_delay_work,
  				      msecs_to_jiffies(500));
@@ -28,6 +28,15 @@ index 97874c583..583cf3d07 100755
 +		msleep(200);
 +		if (sprd_hif_power_on(hif))
 +			wl_err("WCN power-on after assert failed\n");
++		/*
++		 * sprd_hif_power_on() returns once the card is enumerated, not
++		 * once the firmware is running: it still has to be downloaded
++		 * and started.  Sending a command in that window makes the
++		 * firmware assert in cce_power.c ("mac_power._is_running"),
++		 * which is the next reset, measured 2026-12-11: a scan issued
++		 * 20 ms after power_on hit exactly that assert.
++		 */
++		msleep(1500);
  	}
  	mutex_unlock(&hif->reset_lock);
  }
