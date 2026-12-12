@@ -99,13 +99,23 @@ one_up() {
 	start_atd || return 1
 	wait_radio || return 1
 	pdp_up || true
-	i=0
-	while [ $i -lt 15 ]; do
+	# CGACT needs 30-60 s on the carrier side.  Polling for the address used
+	# to re-fire pdp_up on every miss and kept interrupting the activation
+	# in progress - that turned a ~1 min activation into a 3.5-5 min loop
+	# (data.log 09:41:57->09:45:25, 10:01:06->10:05+ observed 2026-12-12).
+	# Now: wait and poll; only re-dial after 6 misses (~1 min).
+	i=0; miss=0
+	while [ $i -lt 25 ]; do
 		addr=$(pdp_addr)
-		if [ -z "$addr" ]; then pdp_up; addr=$(pdp_addr); fi
-		[ -n "$addr" ] && configure_if "$addr"
-		[ -n "$addr" ] && verify "$addr" && { log "=== up ($addr) ==="; return 0; }
-		i=$((i + 1)); sleep 10
+		if [ -z "$addr" ]; then
+			miss=$((miss + 1))
+			if [ $miss -ge 6 ]; then pdp_up; miss=0; fi
+			i=$((i + 1)); sleep 5
+			continue
+		fi
+		configure_if "$addr"
+		verify "$addr" && { log "=== up ($addr) ==="; return 0; }
+		i=$((i + 1)); sleep 5
 	done
 	log "interface up but no traffic yet"; return 1
 }
