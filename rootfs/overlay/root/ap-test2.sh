@@ -33,11 +33,14 @@ log "hostapd -B rc=$?"
 sleep 6
 log "after hostapd: asserts=$(setasserts) ap.out=$(wc -c </root/ap.out 2>/dev/null) bytes"
 iw dev wlan0 info 2>&1 | grep -E 'type|ssid' >>$LOG
-if grep -q AP-ENABLED /root/ap.out 2>/dev/null; then
-	log "RESULT AP-ENABLED"
+# hostapd -B often leaves ap.out empty even when the AP is fully up, so
+# decide on the interface state (iw says type AP) instead of on the log.
+apstate=$(tmo_iw=$(iw dev wlan0 info 2>/dev/null | grep -c 'type AP'))
+if [ "$apstate" -gt 0 ] && [ "$(ps | grep -c '[h]ostapd -B')" -gt 0 ]; then
+	log "RESULT AP-UP (type AP + hostapd running, ap.out=$(wc -c </root/ap.out 2>/dev/null) bytes)"
 	sh /root/cpe-lan.sh >/dev/null 2>&1
-	log "cpe-lan applied (dhcp+fw4)"
+	log "cpe-lan applied: wlan0=$(ip -4 addr show wlan0 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}') dhcp=$(ps | grep -c '[c]pe-dhcp')"
 else
-	log "RESULT NOT-ENABLED: $(tail -2 /root/ap.out 2>/dev/null | tr '\n' '|')"
+	log "RESULT NOT-UP (type_ap=$apstate hostapd=$(ps | grep -c '[h]ostapd -B') ap.out=$(wc -c </root/ap.out 2>/dev/null))"
 fi
 log "=== ap-test2 done ==="
