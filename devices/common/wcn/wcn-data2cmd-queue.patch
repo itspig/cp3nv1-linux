@@ -1,0 +1,30 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+index 0ad9e9557..1fb31a242 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+@@ -1026,8 +1026,23 @@ static int tx_filter_ip_pkt(struct sk_buff *skb, struct net_device *ndev)
+ 			}
+ 		spin_unlock_bh(&adap_info.adap_lock);
+ 
+-		sc2355_xmit_data2cmd_wq(skb, ndev);
+-		return NETDEV_TX_OK;
++		/*
++		 * CP3NV1: DNS / DHCP / vowifi / RTSP frames used to be forced
++		 * down the CMD_TX_DATA command path here ("as CP request").
++		 * That path asserts in the firmware: cmd_tx.c line 2352, and
++		 * every assert restarts the firmware and drops the link.  It
++		 * was measured twice on a live association (t=337.6 and t=351.7,
++		 * each within 4 ms of "dns,check ... tx[CMD_TX_DATA]") and it
++		 * is why a link that pings a raw IP fine still dies on the
++		 * first name lookup: lookups were the one traffic class still
++		 * forced onto the asserting command path.  EAPOL was already
++		 * moved off CMD_TX_DATA for the same reason; these frames now
++		 * go down the ordinary data queue too (return 1 lets the
++		 * caller continue with the normal TX path).  The software
++		 * checksum fixup above is kept so the frame is complete
++		 * before it queues.
++		 */
++		return 1;
+ 	}
+ 
+ 	return 1;

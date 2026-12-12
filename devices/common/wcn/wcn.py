@@ -44,6 +44,11 @@ one let bring-up get further:
                        air carries none of them).  A router must never miss
                        downlink frames, so the chip stays awake forever and
                        the wake path is left untouched.
+  wcn-data2cmd-queue    DNS/DHCP/vowifi/RTSP frames are no longer forced
+                       onto the CMD_TX_DATA command path (tx_filter_ip_pkt);
+                       the firmware asserts cmd_tx.c:2352 there, once per few
+                       minutes, killing the link.  They use the ordinary data
+                       queue, like EAPOL already does.
   wcn-disable-fw-pwrdown the firmware FW_PWR_DOWN event is ignored (module
                        param disable_powersave=1 by default) so the radio
                        never drops into its low-power/deep-sleep state where
@@ -90,7 +95,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-eapol-nodcmd.patch'),
            Path(__file__).with_name('wcn-skip-qosmap.patch'),
            Path(__file__).with_name('wcn-keep-radio-awake.patch'),
-           Path(__file__).with_name('wcn-disable-fw-pwrdown.patch'))
+           Path(__file__).with_name('wcn-disable-fw-pwrdown.patch'),
+           Path(__file__).with_name('wcn-data2cmd-queue.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}
