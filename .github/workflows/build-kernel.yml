@@ -123,7 +123,8 @@ jobs:
           # A =m option that is compiled but never shipped is the trap commit 4e720b9
           # recorded for SIPC_VIRT_BUS. Fail loudly instead of shipping an Image that
           # silently lacks the module the board needs.
-          for m in sipa-dele wcn_bsp sprd_wlan_combo; do
+          for m in sipa-dele wcn_bsp sprd_wlan_combo \
+                   ump96xx_fuel_gauge; do
             find "$OUT/modules" -name "$m.ko" | grep -q . || {
               echo "::error::$m.ko missing from the artifact (CONFIG says =m but nothing was installed)"; exit 1; }
           done
@@ -148,7 +149,13 @@ jobs:
           set -euo pipefail
           OUT="$RUNNER_TEMP/out"
           mkdir -p "$OUT/rel"
-          for m in sipa-dele sipa-sys sipa_usb wcn_bsp sprd_wlan_combo; do
+          # The battery stack has to ship for the CPE: without it
+          # /sys/class/power_supply is empty, dmesg says "no vbus regulator
+          # (charger driver absent)" and the 80% charge limit has nothing to
+          # read or to talk to.  Load order on the device:
+          #   sprd_battery_info -> sprd-charger-manager -> ump96xx_fuel_gauge
+          for m in sipa-dele sipa-sys sipa_usb wcn_bsp sprd_wlan_combo \
+                   sprd_battery_info sprd-charger-manager ump96xx_fuel_gauge; do
             src="$(find "$OUT/modules" -name "$m.ko" | head -1)"
             [ -n "$src" ] || { echo "::error::$m.ko not found"; exit 1; }
             llvm-objcopy --remove-section=.BTF --remove-section=.BTF.ext \
