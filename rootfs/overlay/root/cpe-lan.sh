@@ -1,41 +1,51 @@
 #!/bin/sh
-# CPE LAN side: wlan0 (AP) 192.168.4.1/24 + DHCP + NAT out via 5G (sipa_eth0).
-# Run AFTER ap-keep.sh has the AP beaconing.  Idempotent.  fw4 keeps its own
-# structure; we only insert the accept rules it needs and own a private NAT
-# table (nft, no iptables on this image).
+# CP3NV1 CPE: give wlan0 (the hostapd AP) a LAN role - address, DHCP, NAT.
+# Idempotent; safe to run at boot and by hand.
+#
+# v4: netifd refuses unconfigured wlan* devices (NO_DEVICE), so skip uci
+# networking entirely:
+#   - address: raw ip commands on wlan0
+#   - DHCP: a dedicated dnsmasq instance with --port=0 (DNS off - the
+#     system dnsmasq owns :53; DHCP :67 is per-interface so wlan0 is free)
+#   - firewall: fw4 zone "device" lists point at the raw netdevs, which
+#     fw4 turns into iifname/oifname rules without asking netifd
 LOG=/root/cpe.log
+LAN=192.168.4.1/24
 log(){ echo "[$(date +%H:%M:%S)] $*" >>$LOG; }
-log "=== cpe-lan start ==="
-ip addr show wlan0 | grep -q "inet 192.168.4.1" || {
-	ip addr add 192.168.4.1/24 dev wlan0 2>>$LOG && log "wlan0 addr 192.168.4.1/24"
-}
-# DHCP for AP clients (dedicated dnsmasq instance; port=0 disables DNS so the
-# main dnsmasq on usb0 keeps serving the management network)
-mkdir -p /var/etc /var/run
-cat > /var/etc/dnsmasq.wlan.conf <<'CONF'
-interface=wlan0
-bind-interfaces
-dhcp-range=192.168.4.100,192.168.4.200,255.255.255.0,12h
-dhcp-option=3,192.168.4.1
-dhcp-option=6,192.168.4.1
-port=0
-CONF
-kill $(cat /var/run/dnsmasq.wlan.pid 2>/dev/null) 2>/dev/null
-dnsmasq --conf-file=/var/etc/dnsmasq.wlan.conf -x /var/run/dnsmasq.wlan.pid 2>>$LOG \
-	&& log "dnsmasq.wlan up (192.168.4.100-200)" || log "dnsmasq.wlan FAILED"
-# --- nft: private NAT table ---
-nft list table ip cpe >/dev/null 2>&1 || nft add table ip cpe
-nft list chain ip cpe postrouting >/dev/null 2>&1 || nft add chain ip cpe postrouting '{ type nat hook postrouting priority srcnat; }'
-nft list ruleset | grep -q "masquerade.*sipa_eth0" || \
-	nft add rule ip cpe postrouting ip saddr 192.168.4.0/24 oifname "sipa_eth0" masquerade
-log "NAT masquerade 192.168.4.0/24 -> sipa_eth0"
-# --- nft: let fw4 pass the CPE flows (its forward/input default is drop) ---
-nft list chain inet fw4 input  | grep -q 'iifname "wlan0" accept' || \
-	nft insert rule inet fw4 input iifname "wlan0" accept
-nft list chain inet fw4 forward | grep -q 'iifname "wlan0" oifname "sipa_eth0" accept' || \
-	nft insert rule inet fw4 forward iifname "wlan0" oifname "sipa_eth0" accept
-nft list chain inet fw4 forward | grep -q 'iifname "sipa_eth0" oifname "wlan0" ct state established,related accept' || \
-	nft insert rule inet fw4 forward iifname "sipa_eth0" oifname "wlan0" ct state established,related accept
-echo 1 > /proc/sys/net/ipv4/ip_forward
-log "fw4 pass-through rules inserted, ip_forward=1"
-log "=== cpe-lan done ==="
+
+# The AP interface may not exist yet when this runs at boot (the module
+# loads from ap-test); wait for it briefly.
+i=0
+while [ ! -d /sys/class/net/wlan0 ] && [ $i -lt 30 ]; do i=$((i+1)); sleep 2; done
+[ -d /sys/class/net/wlan0 ] || { log "no wlan0, nothing to do"; exit 0; }
+
+# --- address ------------------------------------------------------------
+ip -4 addr show wlan0 | grep -q "inet $LAN" || { ip addr add $LAN dev wlan0 2>/dev/null && log "wlan0: $LAN"; }
+ip link set wlan0 up 2>/dev/null
+
+# --- DHCP (dedicated instance, DNS off) ---------------------------------
+if ! ps | grep -q '[c]pe-dhcp'; then
+	dnsmasq --pid-file=/tmp/cpe-dhcp.pid \
+		--conf-file=/dev/null --port=0 \
+		--no-hosts \
+		--interface=wlan0 --bind-dynamic \
+		--dhcp-range=192.168.4.10,192.168.4.150,255.255.255.0,12h \
+		--dhcp-option=3,192.168.4.1 \
+		--dhcp-option=6,192.168.4.1,223.5.5.5 \
+		--dhcp-authoritative 2>>$LOG
+	log "cpe dnsmasq up (--port=0, range 192.168.4.10-150)"
+fi
+
+# --- firewall: fw4 zones by device --------------------------------------
+zlan=0; while uci -q get firewall.@zone[$zlan].name >/dev/null; do
+	[ "$(uci -q get firewall.@zone[$zlan].name)" = "lan" ] && break; zlan=$((zlan+1)); done
+zwan=0; while uci -q get firewall.@zone[$zwan].name >/dev/null; do
+	[ "$(uci -q get firewall.@zone[$zwan].name)" = "wan" ] && break; zwan=$((zwan+1)); done
+uci -q get firewall.@zone[$zlan].device 2>/dev/null | grep -q wlan0 || {
+	uci add_list firewall.@zone[$zlan].device='wlan0'; log "lan zone: device wlan0"; }
+uci -q get firewall.@zone[$zwan].device 2>/dev/null | grep -q sipa_eth0 || {
+	uci add_list firewall.@zone[$zwan].device='sipa_eth0'; log "wan zone: device sipa_eth0"; }
+uci commit firewall
+
+/etc/init.d/firewall reload >/dev/null 2>&1
+log "cpe-lan done (fw4 zones by device reloaded)"

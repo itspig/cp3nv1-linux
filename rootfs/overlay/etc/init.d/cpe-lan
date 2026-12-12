@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# CPE LAN (DHCP+NAT on the wlan0 AP), see /root/cpe-lan.sh.
+START=97
+STOP=15
+USE_PROCD=0
+
+start() {
+	setsid sh /root/cpe-lan.sh >/dev/null 2>&1 </dev/null &
+}
