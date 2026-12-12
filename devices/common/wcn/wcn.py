@@ -106,7 +106,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-skip-mcfilter.patch'),
            Path(__file__).with_name('wcn-skip-powersave.patch'),
            Path(__file__).with_name('wcn-skip-hostwakeup.patch'),
-           Path(__file__).with_name('wcn-skip-power-backoff.patch'))
+           Path(__file__).with_name('wcn-skip-power-backoff.patch'),
+           Path(__file__).with_name('wcn-ap-mcast-normal-queue.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}

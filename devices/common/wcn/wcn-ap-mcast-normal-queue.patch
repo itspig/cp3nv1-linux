@@ -1,0 +1,25 @@
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c	2026-12-12 22:19:50.745228802 +0800
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c	2026-12-12 22:19:50.765228960 +0800
+@@ -969,8 +969,20 @@
+ 		wl_debug("%s,AP mode, multicast bssid: %pM\n",
+ 			 __func__, skb->data);
+ 		tx_mc_pkt_checksum(skb, ndev);
+-		sc2355_xmit_data2cmd_wq(skb, ndev);
+-		return NETDEV_TX_OK;
++		/*
++		 * CP3NV1: AP-mode multicast must not use CMD_TX_DATA.  A
++		 * DHCP OFFER is a UDP broadcast, so this is the path the
++		 * first AP frame after a client associates takes, and it
++		 * was the last live caller after eapol/dns/arp were moved
++		 * off the command channel.  Measured 2026-12-12 (phone):
++		 *   rx[EVT_NEW_STATION] tx[CMD_BA] tx[CMD_TX_DATA]
++		 *   fw assert cmd_tx.c:2352 -> fw restart -> 66 s later
++		 *   reg_check_chans_work walks a torn-down wdev_list and
++		 *   the kernel oopses; the phone shows "obtaining IP
++		 *   address" and the SSID disappears.  Down the ordinary
++		 *   data queue instead, like every other frame here.
++		 */
++		return 1;
+ 	}
+ 	return 1;
+ }
