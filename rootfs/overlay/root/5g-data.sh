@@ -1,6 +1,23 @@
 #!/bin/sh
 # Bring the 5G data plane up on CP3NV1 (Coolpad Daguan 3, UMS9620).
 # atd2 owns /dev/wwan0at0 exclusively; every AT goes through /root/atd.cmd.
+#
+# v2 (2026-12-12 postmortem of the 18:25 outage + slow dials):
+#  - BUG: wait_radio/pdp_addr grepped the whole cumulative atd.log, so a
+#    restart faked "radio up" from a 10-minute-old +CEREG line and never
+#    escalated; pdp_addr could return an address from an older context.
+#    Both now parse ONLY the response of their own AT call.
+#  - BUG: verify/watch ran tcpcli2 with no timeout - on a dead bearer the
+#    supervise shell hung forever (no redial, no log, no exit).  Wrapped
+#    in `timeout 15` when available.
+#  - SLOW: pdp_up was 26 s of blind sleeps, and the poll cycle re-fired
+#    pdp_up on every miss, interrupting the carrier-side activation that
+#    was about to finish (3.5-5 min dials).  Now response-driven (~8 s)
+#    with 5 s polls; a re-dial happens only after a full 100 s window.
+#  - BUG: configure_if bounced komari on every failed verify with the
+#    same address; now only when the address actually changes.
+#  - Escalation ladder: watch fails 3x -> redial; 3 consecutive failed
+#    bring-ups -> full radio reset (CFUN=0 -> SFUN=2 -> SFUN=4).
 LOG=/root/data.log
 ATD_CMD=/root/atd.cmd
 ATD_LOG=/root/atd.log
@@ -12,7 +29,20 @@ APN=${APN:-3gnet}
 KMOD=sipa-dele.ko
 KMOD_DIR=/lib/modules/$(uname -r)/extra
 log() { echo "[$(date +%H:%M:%S)] $*" >>$LOG; }
-at() {                                # at <cmd> <wait-s>
+# no busybox `timeout` applet on this image, so the probe timeout is shell
+# job control: kill the probe after 15 s no matter what state the bearer
+# is in (a hung connect must never wedge the supervise loop).
+tcp_probe() {                       # tcp_probe <src-addr> -> 0 on reply
+	rm -f /tmp/.tcpcli.out
+	/root/tcpcli2 "$1" 223.5.5.5 443 >/tmp/.tcpcli.out 2>&1 &
+	p=$!
+	( sleep 15; kill -9 $p 2>/dev/null ) &
+	w=$!
+	wait $p 2>/dev/null
+	kill -9 $w 2>/dev/null
+	grep -q reply /tmp/.tcpcli.out
+}
+at() {                                # at <cmd> <wait-s> -> fresh lines only
 	before=$(wc -l <$ATD_LOG 2>/dev/null || echo 0)
 	printf '%s\n' "$1" >$ATD_CMD
 	sleep "$2"
@@ -20,7 +50,7 @@ at() {                                # at <cmd> <wait-s>
 }
 start_atd() {
 	if ps 2>/dev/null | grep -v grep | grep -q "atd2 $DEV"; then
-		log "atd2 already running"; return 0
+		return 0
 	fi
 	# gomodem (S95modem5g) creates the AT node; at boot we may start before
 	# it appears, so wait for it instead of failing straight into a respawn.
@@ -35,24 +65,29 @@ start_atd() {
 	log "atd2 up (sfun mode)"
 	return 0
 }
-# atd2 runs the whole radio sequence (CFUN=0 -> SFUN=2 -> bands -> SFUN=4 ->
-# poll +CEREG).  It never prints a literal "sequence complete"; registration
-# shows up as +CEREG: 2,1 ("+CEREG: 1,<tac>,<ci>,<act>") or +CFUN: 1 with a
-# registered <stat>.  Wait for one of those instead of the old phantom string.
-wait_radio() {
+wait_radio() {                        # actively poll, own responses only
 	i=0
-	while [ $i -lt 90 ]; do
-		if grep -qE '^\+CEREG: 2,1' $ATD_LOG 2>/dev/null || \
-		   grep -qE '^\+CEREG: 1,"' $ATD_LOG 2>/dev/null; then
-			log "radio up (registered)"; return 0
-		fi
-		i=$((i + 1)); sleep 5
+	while [ $i -lt 40 ]; do
+		at "AT+SPACTCARD=$CARD;+CEREG?" 3 | \
+			grep -qE '^\+CEREG: [0-9],(1|5)' && \
+			{ log "radio up (registered)"; return 0; }
+		i=$((i + 1)); sleep 4
 	done
 	log "radio never registered"; return 1
 }
-pdp_addr() {
-	at "AT+SPACTCARD=$CARD;+CGCONTRDP=1" 6 >/dev/null
-	grep -a CGCONTRDP: $ATD_LOG | tail -1 | cut -d: -f2 | cut -d, -f4 | cut -d. -f1-4
+radio_reset() {
+	log "radio reset (CFUN=0 -> SFUN=2 -> SFUN=4)"
+	at "AT+SPACTCARD=$CARD;+CFUN=0" 5 >/dev/null
+	sleep 3
+	at "AT+SPACTCARD=$CARD;+SFUN=2" 5 >/dev/null
+	sleep 5
+	at "AT+SPACTCARD=$CARD;+SFUN=4" 4 >/dev/null
+	sleep 3
+}
+pdp_addr() {                          # own response only - never stale
+	at "AT+SPACTCARD=$CARD;+CGCONTRDP=1" 2 | \
+		grep -a '^+CGCONTRDP:' | tail -1 | \
+		cut -d: -f2 | cut -d, -f4 | cut -d. -f1-4
 }
 configure_if() {
 	addr=$1
@@ -63,82 +98,94 @@ configure_if() {
 	ethtool -K $IF tx off rx off 2>/dev/null
 	ip rule show | grep -q "from $addr" || ip rule add from "$addr" lookup 100 2>/dev/null
 	ip route replace default dev $IF table 100 2>/dev/null
-	# 5G is the WAN: make it the preferred default and drop the metric-0
-	# default that udhcpc installs on wlan0 (wifi-up puts a metric-20 one
-	# back as a fallback).  Keeps the CPE on 5G even though wlan0 (STA) may
-	# still be up during the transition; once wlan0 is an AP there is no
-	# competing default at all.
+	# 5G is the WAN: drop the metric-0 default udhcpc installs on wlan0 and
+	# make 5G the preferred default (wifi-up keeps a metric-20 fallback).
 	for gw in $(ip route show default dev wlan0 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") print $(i+1)}' | sort -u); do
 		ip route del default via "$gw" dev wlan0 2>/dev/null
 	done
 	ip route replace default dev $IF metric 5 2>/dev/null
 	# The komari-agent keeps its long-lived control connection on the old
-	# path (it was hung on a dead route for the whole test session until a
-	# manual restart - user hint 2026-12-12).  Bounce it so it re-connects
-	# through the fresh default route; procd brings it right back.
+	# path; bounce it so it re-connects through the fresh default route.
 	/etc/init.d/komari restart >/dev/null 2>&1 &
 }
 pdp_up() {
-	at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"IP\",\"$APN\"" 6 >/dev/null
-	at "AT+SPACTCARD=$CARD;+CGACT=1,1" 12 >/dev/null
-	at "AT+SPACTCARD=$CARD;+CGDATA=\"M-ETHER\",1" 8 >/dev/null
+	r=$(at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"IP\",\"$APN\"" 2)
+	echo "$r" | grep -q ERROR && log "CGDCONT rejected"
+	r=$(at "AT+SPACTCARD=$CARD;+CGACT=1,1" 5)
+	if echo "$r" | grep -q ERROR; then
+		log "CGACT error, one retry"
+		sleep 4
+		at "AT+SPACTCARD=$CARD;+CGACT=1,1" 5 >/dev/null
+	fi
+	at "AT+SPACTCARD=$CARD;+CGDATA=\"M-ETHER\",1" 3 >/dev/null
 }
 verify() {
 	addr=$1
 	rx0=$(cat /sys/class/net/$IF/statistics/rx_packets 2>/dev/null || echo 0)
-	/root/tcpcli2 "$addr" 223.5.5.5 443 2>&1 | grep -q "reply" && {
+	if tcp_probe "$addr"; then
 		rx1=$(cat /sys/class/net/$IF/statistics/rx_packets)
-		log "data plane ok (rx $rx0 -> $rx1)"; return 0; }
+		log "data plane ok (rx $rx0 -> $rx1)"; return 0
+	fi
 	return 1
 }
 one_up() {
-	log "=== 5G data plane bring-up ==="
+	log "=== 5G data plane bring-up (v2) ==="
 	if [ "$(grep -c '^sipa_dele' /proc/modules 2>/dev/null)" = "0" ]; then
 		insmod $KMOD_DIR/$KMOD 2>>$LOG && log "loaded $KMOD"
 	fi
 	start_atd || return 1
-	wait_radio || return 1
-	pdp_up || true
-	# CGACT needs 30-60 s on the carrier side.  Polling for the address used
-	# to re-fire pdp_up on every miss and kept interrupting the activation
-	# in progress - that turned a ~1 min activation into a 3.5-5 min loop
-	# (data.log 09:41:57->09:45:25, 10:01:06->10:05+ observed 2026-12-12).
-	# Now: wait and poll; only re-dial after 6 misses (~1 min).
-	i=0; miss=0
-	while [ $i -lt 25 ]; do
+	wait_radio || {
+		radio_reset
+		wait_radio || { log "radio dead even after reset"; return 1; }
+	}
+	pdp_up
+	i=0
+	while [ $i -lt 20 ]; do          # ~100 s: let the carrier finish
 		addr=$(pdp_addr)
-		if [ -z "$addr" ]; then
-			miss=$((miss + 1))
-			if [ $miss -ge 6 ]; then pdp_up; miss=0; fi
-			i=$((i + 1)); sleep 5
-			continue
+		if [ -n "$addr" ]; then
+			cur=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
+			[ "$addr" = "$cur" ] || configure_if "$addr"
+			verify "$addr" && { log "=== up ($addr) ==="; return 0; }
 		fi
-		configure_if "$addr"
-		verify "$addr" && { log "=== up ($addr) ==="; return 0; }
 		i=$((i + 1)); sleep 5
 	done
-	log "interface up but no traffic yet"; return 1
+	log "no data plane in 100 s, re-dial once"
+	pdp_up
+	i=0
+	while [ $i -lt 12 ]; do          # ~60 s more
+		addr=$(pdp_addr)
+		if [ -n "$addr" ]; then
+			cur=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
+			[ "$addr" = "$cur" ] || configure_if "$addr"
+			verify "$addr" && { log "=== up ($addr) ==="; return 0; }
+		fi
+		i=$((i + 1)); sleep 5
+	done
+	log "still no data plane"; return 1
 }
-
-# procd respawns us on ANY exit and we must not recurse, so run one bring-up
-# attempt at a time in a flat loop.  Once the plane is up we keep watching it;
-# if three 30 s health checks in a row fail (bearer dropped, address changed,
-# interface lost its addr) we simply loop back and bring it up again.  That
-# is the auto-heal a headless CPE needs.
 supervise() {
+	bringups=0
 	while true; do
-		one_up
-		# one_up returns 0 once the plane is verified up.  Then watch it.
-		n=0
-		while true; do
-			sleep 30
-			live=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
-			if [ -n "$live" ] && /root/tcpcli2 "$live" 223.5.5.5 443 2>&1 | grep -q reply; then
-				n=0; continue
+		if one_up; then
+			bringups=0
+			n=0
+			while true; do
+				sleep 30
+				live=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
+				if [ -n "$live" ] && tcp_probe "$live"; then
+					n=0; continue
+				fi
+				n=$((n + 1)); log "watch: no traffic ($n)"
+				[ $n -ge 3 ] && { log "watch: re-dialling"; break; }
+			done
+		else
+			bringups=$((bringups + 1))
+			log "bring-up failed ($bringups)"
+			if [ $bringups -ge 3 ]; then
+				radio_reset
+				bringups=0
 			fi
-			n=$((n + 1)); log "watch: no traffic ($n)"
-			[ $n -ge 3 ] && { log "watch: re-dialling"; break; }
-		done
+		fi
 	done
 }
 supervise
