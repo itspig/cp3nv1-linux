@@ -127,7 +127,11 @@ jobs:
             find "$OUT/modules" -name "$m.ko" | grep -q . || {
               echo "::error::$m.ko missing from the artifact (CONFIG says =m but nothing was installed)"; exit 1; }
           done
-          find "$OUT/modules" -name '*.ko' | sed "s|$OUT/modules||" | sort | head -40
+          # NB: keep the head OFF the pipe: with `set -euo pipefail` a
+          # `sort | head -40` dies with SIGPIPE once head exits early and
+          # fails the whole step. Capture the list first, then trim.
+          MODLIST="$(find "$OUT/modules" -name '*.ko' | sed "s|$OUT/modules||" | sort)"
+          printf '%s\n' "$MODLIST" | head -40
           # ship a static aarch64 busybox so make-boot.py has --busybox without hunting for one
           cp "$(command -v busybox)" "$OUT/busybox" && chmod +x "$OUT/busybox"
           GITHUB_WORKSPACE="$GITHUB_WORKSPACE" OUT="$OUT" sh "$GITHUB_WORKSPACE/scripts/build-initramfs.sh"
