@@ -238,6 +238,21 @@ echo 4 > /proc/sys/kernel/printk
 已持久化两处：`/etc/sysctl.conf`（`kernel.printk = 4 4 1 7`）+ `wifi-up` 加载模块前主动设。
 **判据**：设完立刻重扫，`scan_results` 应一次出 30+ BSS 且 dmesg 无新 assert。
 
+## 2G. 电池 / 充电可观测（CPE 前置，2026-12-12 实机跑通）
+
+无头 CPE 必须能查电池/功耗，否则充电器松动就是静默宕机。本机**设备树与驱动全现成**，
+只差把 3 个模块从 CI 产物取出来加载：
+
+- DT：`pmic@0`(UMP9620) 下 `fgu@800`(compatible `sprd,ump9620-fgu`)、`fchg@400`、`typec@380` 齐全
+- 模块（在 `cp3nv1-kernel` artifact 里，**release 没发布，需从 artifact 取**）：
+  `sprd_battery_info.ko` → `sprd-charger-manager.ko` → `ump96xx_fuel_gauge.ko`
+- **坑：`sprd-charger-manager.ko` / `ump96xx_fuel_gauge.ko` 直接 insmod 报
+  `failed to validate module BTF: -22`，必须先 `objcopy --remove-section .BTF --remove-section .BTF.ext` 剥 BTF**
+- 加载后 `/sys/class/power_supply/sc27xx-fgu/` 出真实值：
+  `CAPACITY`(电量%)、`VOLTAGE_NOW`(µV)、`CURRENT_NOW`(µA)、`TEMP`(0.1℃)、
+  `HEALTH`、`CYCLE_COUNT`、`TECHNOLOGY`。**功耗 = VOLTAGE_NOW × CURRENT_NOW**。
+- 缺 `sgm41513` 充电 IC 驱动 → 无 `status`(Charging/Full/Discharging)，可用 CURRENT_NOW 正负判断
+
 ## 3. 开机自启
 
 | 服务 | START | 状态 | 说明 |
@@ -245,7 +260,7 @@ echo 4 > /proc/sys/kernel/printk
 | `/etc/init.d/modem5g` | 95 | **已 enable** | 调 `gomodem.sh` 起 `modem_control` |
 | `/etc/init.d/bootwatchdog` | 15 | 已 enable | **仅当 `/root/bootslot.try` 存在**才后台起看门狗 |
 | `/etc/init.d/5gdata` | 99 | **已 enable，已验证** | procd `respawn 3600 5 0`，跑 `/root/5g-data.sh`；实机验证：开机→respawn→atd2 up→radio up→PDP 全自动 |
-| `/etc/init.d/wifi-up` | 99 | **已 enable** | 模块加载与 supplicant 自启正常；关联依赖 sync-gap 模块验证 |
+| `/etc/init.d/wifi-up` | 99 | **已 enable，已验证** | 开机自动关联+DHCP+默认路由，并 `ip link set wlan0 address` 钉死 MAC；supplicant 启动重试×3 |
 
 `wifi-up` 的行为：`echo 4 > /proc/sys/kernel/printk`（**必须，见 §2.7**）→ `insmod` 两个模块（**绝不 rmmod**），
 等 `wlan0`，起 `wpa_supplicant -B -D nl80211 -s`（**没有 `-f`**，会打印帮助退出；日志走 logread），
@@ -359,16 +374,47 @@ AP 释放了缓冲。
 - supplicant 刚启动那几秒 `iw set power_save` 会 EPERM（cfg80211 ps lock），等几秒再设
 - tcpdump 在 busybox 上没有 `-w`；用文本输出后台重定向，`-c N` 抓不满会一直挂着
 
-## 7. 当前未完成项（2026-12-11 21:00 更新）
+## 7. 状态更新（2026-12-12 14:10：①②③ 全部实机达成）
 
-- **Wi-Fi STA 关联**：待装 `modules-0017c48` 的 `sprd_wlan_combo.ko`（含 `wcn-sync-gap`）后验证。
-  **这是唯一的阻塞项**——机上仍是旧模块 `db2683c1`；新模块下载与安装见 §9。
-  装后验证：`/root/wifi.log` 无 `cp_asserted`、scan 不返回 `-5`、`scan_results` 有 BSS。
-- **AP 模式**：脚本与测试已就绪（§3b），**实机未验证**。`CMD_START_AP` 在本机固件上是否回包是唯一未知项。
-  **必须等 STA 路径稳了再试**，否则又触发 assert 消耗排查轮次。
-- **5G 转 OpenWrt WAN**：从 `5g-data.sh` 手动路径改成 `/etc/config/network` 的 `sipa_eth0` + 防火墙区 masquerade。
-  不阻塞上面的项；但改 `/etc/config/network` 有断掉 `usb0` 管理通道的风险，要在串口在手时做。
-- **默认路由切 `sipa_eth0`**：同样是断 `usb0` 的风险项，当前刻意保留 `default via 192.168.77.2 dev usb0`。
+### Wi-Fi STA —— 稳定可用（已完成）
+
+最终模块 `modules-419cc6c`（`sprd_wlan_combo.ko` md5 `92c9efdddaff5a26256c5fb245598e63`，
+`wcn_bsp.ko` md5 `de20b1ca40e13ffba9f2b87636b2c9b7`）。实机验证（09:xx 一次干净开机）：
+
+| 项 | 结果 |
+|---|---|
+| 开机自启 | wifi-up 自动跑：关联 COMPLETED + DHCP + 默认路由，**零人工** |
+| 上行 | `ping -I wlan0 223.5.5.5` 4/4 0% 丢包（55ms） |
+| **下行** | **路由器→手机 `ping` 8/8，0% 丢包**（此前 0%） |
+| 稳定性 | 3 分钟每 20s 采样 9/9 全 COMPLETED，**断言零增长**（DNS 轰炸下仍 =10） |
+| MAC | 固定 `40:45:da:1a:2b:3c`（wifi-up 里 `ip link set wlan0 address`，跨重启不变） |
+| 5G 共存 | `sipa_eth0` 10.97.165.99/8 同时在线，策略路由 table 100 共存 |
+
+### 5G 数据面 —— 已验证（①）
+
+`ping -I sipa_eth0 223.5.5.5` 4/4 0% 丢包（72ms）；`nslookup www.qq.com 223.5.5.5`
+经 5G 解析成功。两个接口同时有 IP、各自独立出数据。
+
+### cmd_tx.c:2352 断言的最终画像（供以后）
+
+W23.30.1 固件**命令通道不接受数据帧**。逐个把数据帧移出 `CMD_TX_DATA` 后根治：
+
+- EAPOL（`wcn-eapol-nodcmd`）
+- DNS/DHCP/VoWiFi/RTSP（`wcn-data2cmd-queue`，`is_data2cmd` 分支）
+- **ARP 回复（`wcn-arp-normal-queue`）——这是"路由器一 ping 手机就挂"的真凶**
+- QOS_MAP（`wcn-skip-qosmap`）、POWER_BACKOFF（`wcn-skip-power-backoff`）
+- 至此 `sc2355_xmit_data2cmd_wq()` 全树无调用者
+
+开机头 ~80s 内仍有约 5 次断言（初始全信道扫描/关联期），之后稳态零增长、不影响链路。
+若要彻底清零，下一步可查那 5 次开机断言的命令（大概率 CMD_SCAN 的 5s 超时）。
+
+### 仍未做（均为"最后做 CPE"的下一阶段，不属本目标）
+
+- **AP 模式**（`ap-up.sh`，§3b）：实机未验证；`CMD_START_AP` 是否触发同类断言是未知项。
+- **CPE 形态**：5G WAN + wlan AP + NAT + DHCP。
+- **电池/充电可观测**：`sc27xx-fgu` 已能读电量/电压/电流/温度/健康/循环（见 §2G 与 STATE）；
+  缺 `sgm41513` 充电 IC 驱动（充电 status），需移植。
+- 5G 转 `/etc/config/network` WAN 区、默认路由切 sipa_eth0（断 usb0 风险，需串口在手）。
 
 ## 8. CI 构建：缓存与 action 版本
 
