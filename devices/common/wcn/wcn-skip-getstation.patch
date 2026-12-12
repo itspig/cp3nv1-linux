@@ -1,0 +1,39 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+@@ -2689,24 +2689,17 @@
+ int sc2355_get_station(struct sprd_priv *priv, struct sprd_vif *vif,
+ 		       struct sprd_sta_info *sta)
+ {
+-	struct sprd_msg *msg;
+-	struct cmd_get_station get_sta;
+-	u8 *r_buf = (u8 *)&get_sta;
+-	u16 r_len = sizeof(get_sta);
+-	int ret;
+-
+-	msg = get_cmdbuf(priv, vif, 0, CMD_GET_STATION);
+-	if (!msg)
+-		return -ENOMEM;
+-	ret = send_cmd_recv_rsp(priv, msg, r_buf, &r_len);
+-
+-	sta->tx_rate = get_sta.tx_rate;
+-	sta->rx_rate = get_sta.rx_rate;
+-	sta->signal = get_sta.signal;
+-	sta->noise = get_sta.noise;
+-	sta->txfailed = get_sta.txfailed;
+-
+-	return ret;
++	/*
++	 * CMD_GET_STATION is not sent to this firmware.  Measured 2026-12-13,
++	 * during a long AP run with no client traffic:
++	 *   [2551.259] cid 1 tx[CMD_GET_STATION]
++	 *   [2551.273] fw assert: WCN Assert in cmd_tx.c line 2352
++	 * hostapd polls this (via cfg80211 get_station) to display per-STA
++	 * rates/signal, which is cosmetic on a headless CPE.  Answer with
++	 * zeroed statistics and never talk to the firmware.
++	 */
++	memset(sta, 0, sizeof(*sta));
++	return 0;
+ }
+ 
+ int sc2355_set_channel(struct sprd_priv *priv, struct sprd_vif *vif, u8 channel)

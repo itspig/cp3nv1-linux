@@ -1,0 +1,26 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+@@ -2471,6 +2471,22 @@
+ 	u16 rlen = (1 + sizeof(struct host_addba_param));
+ 	int ret = 0;
+ 
++	/*
++	 * CMD_ADDBA_REQ is not sent to this firmware.  Measured 2026-12-13,
++	 * two back-to-back ADDBA requests during a long AP run:
++	 *   [7025.144] cid 1 tx[CMD_ADDBA_REQ]
++	 *   [7025.807] cid 1 tx[CMD_ADDBA_REQ]
++	 *   [7025.812] fw assert: WCN Assert in cmd_tx.c line 2352
++	 * Block-Ack is an optimisation: without it each 802.11 frame is
++	 * ACKed individually, which costs throughput but keeps the link
++	 * up.  On a CPE that already asserts on half the command channel,
++	 * a working link beats a fast one, so acknowledge and return.
++	 */
++	if (cmd_id == CMD_ADDBA_REQ) {
++		wl_debug("%s: skip CMD_ADDBA_REQ for this firmware\n", __func__);
++		return;
++	}
++
+ 	msg = get_cmdbuf(priv, vif, len, cmd_id);
+ 	if (!msg) {
+ 		wl_err("%s, %d, get msg err\n", __func__, __LINE__);
