@@ -561,7 +561,22 @@ AP 能起来、能被扫到，但**客户端一关联就消失**（手机显示"
 **部署门禁（`scripts/deploy-module.sh`）**：反汇编 release 产物，确认
 `sc2355_xmit_data2cmd_wq` 的**调用者数 = 0** 才允许上机。这是唯一可靠的检查方式。
 
-### 8b.5 已知次生雷
+### 8b.4b CPE 数据面验收（不依赖客户端的协议栈验证）
+2026-12-13：给 wlan0 临时绑一个 CPE LAN 地址并从它 ping 外网：
+```
+ip addr add 192.168.4.50/24 dev wlan0
+ping -c 3 -I 192.168.4.50 223.5.5.5   # 3/3 通，46 ms
+ip addr del 192.168.4.50/24 dev wlan0
+```
+这证明 `192.168.4.0/24 → fw4 masquerade → sipa_eth0(5G) → internet` 全链路通。
+真正客户端关联的端到端证据用 `/root/cpe-verify.sh` 抓（sta/wlan0_rx/sipa_tx/asserts）。
+
+### 开机 AP 自启（`/etc/init.d/ap-auto`，S98，procd）
+CPE 必须断电重启后自动起 AP。ap-auto 由 procd 托管（带 respawn），后台 worker
+先等 5G 起来（最多 3 min）再加载 WCN 起 AP + cpe-lan——避免开机时与 5G 抢资源，
+也避免重演 S98 卡死事故（任何阻塞调用都有超时，绝不 kill 驱动调用里的进程）。
+
+## 8b.5 已知次生雷
 任何固件断言之后约 60 秒，`reg_check_chans_work` 会因为驱动 fw-restart 路径
 留下的 wdev_list 撕裂而 NULL deref（`pc reg_check_chans_work+0x1f0`，
 地址 0xcc），整个内核 oops → 系统假死（SSH 能建连但命令不返回）。
