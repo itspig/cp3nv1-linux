@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# CPE AP liveness guard (see /root/ap-guard.sh).  Checks only; never kills
+# a process stuck in a driver call.
+START=98
+STOP=10
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh /root/ap-guard.sh
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}
