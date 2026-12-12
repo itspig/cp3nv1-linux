@@ -104,6 +104,7 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-data2cmd-queue.patch'),
            Path(__file__).with_name('wcn-arp-normal-queue.patch'),
            Path(__file__).with_name('wcn-skip-mcfilter.patch'),
+           Path(__file__).with_name('wcn-skip-powersave.patch'),
            Path(__file__).with_name('wcn-skip-power-backoff.patch'))
 
 

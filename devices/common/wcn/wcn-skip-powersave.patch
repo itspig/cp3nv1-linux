@@ -1,0 +1,35 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -1624,9 +1624,29 @@
+ {
+ 	struct sprd_vif *vif = netdev_priv(ndev);
+ 
+-	netdev_info(ndev, "%s power save status:%d\n", __func__, enabled);
++	/*
++	 * CMD_POWER_SAVE (SPRD_SET_PS_STATE) is not sent to this firmware.
++	 *
++	 * Measured 2026-12-12, the first time a real client associated with
++	 * the CP3NV1 AP.  The association path is:
++	 *   rx[EVT_STA_LUT_INDEX] / rx[EVT_NEW_STATION]   (client joined)
++	 *   tx[CMD_POWER_SAVE]                            (this command)
++	 *   rx[EVT_BA] / tx[CMD_BA]                       (block-ack setup)
++	 *   fw assert: WCN Assert in cmd_tx.c line 2352, 0
++	 * five milliseconds later.  The firmware restart that follows takes
++	 * the beacons off the air, so the AP disappears the instant a phone
++	 * taps the SSID - exactly what the bring-up without any client never
++	 * triggered.
++	 *
++	 * cfg80211 calls this when userspace enables power management on the
++	 * interface; nothing on this board needs the firmware's PS state
++	 * machine (the driver already refuses to let the chip sleep -
++	 * keep-radio-awake), so acknowledge and do not talk to the firmware.
++	 */
++	netdev_info(ndev, "%s: skipped for this firmware (power save is off)\n",
++		    __func__);
+ 
+-	return sprd_power_save(vif->priv, vif, SPRD_SET_PS_STATE, enabled);
++	return 0;
+ }
+ 
+ /* Roaming related stuff */
