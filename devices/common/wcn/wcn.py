@@ -76,7 +76,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-probereq-ie.patch'),
            Path(__file__).with_name('wcn-assert-recover.patch'),
            Path(__file__).with_name('wcn-npi-connect.patch'),
-           Path(__file__).with_name('wcn-eapol-nodcmd.patch'))
+           Path(__file__).with_name('wcn-eapol-nodcmd.patch'),
+           Path(__file__).with_name('wcn-skip-qosmap.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}

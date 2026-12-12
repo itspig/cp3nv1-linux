@@ -1,0 +1,30 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+index c77785742..cb731b397 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -1745,11 +1745,21 @@ int sprd_cfg80211_update_ft_ies(struct wiphy *wiphy, struct net_device *ndev,
+ int sprd_cfg80211_set_qos_map(struct wiphy *wiphy, struct net_device *ndev,
+ 			      struct cfg80211_qos_map *qos_map)
+ {
+-	struct sprd_vif *vif = netdev_priv(ndev);
+-
+-	netdev_info(ndev, "%s\n", __func__);
++	/*
++	 * CMD_SET_QOS_MAP is not sent to this firmware.  It asserts in
++	 * cmd_tx.c line 2352 when the command arrives: measured 2026-12-12,
++	 * right after the connect event the log is
++	 *   sprd_cfg80211_set_qos_map
++	 *   tx[CMD_SET_QOS_MAP]
++	 *   fw assert: WCN Assert in cmd_tx.c line 2352, 0
++	 * and that restart aborts the 4-way handshake before it begins.
++	 * cfg80211 only calls this when userspace installs a DSCP->AC map; the
++	 * default classifier keeps working without it, and association/DHCP do
++	 * not depend on it at all, so acknowledge and do nothing.
++	 */
++	netdev_info(ndev, "%s: skipped for this firmware\n", __func__);
+ 
+-	return sprd_set_qos_map(vif->priv, vif, (void *)qos_map);
++	return 0;
+ }
+ 
+ int sprd_cfg80211_add_tx_ts(struct wiphy *wiphy, struct net_device *ndev,
