@@ -72,6 +72,11 @@ configure_if() {
 		ip route del default via "$gw" dev wlan0 2>/dev/null
 	done
 	ip route replace default dev $IF metric 5 2>/dev/null
+	# The komari-agent keeps its long-lived control connection on the old
+	# path (it was hung on a dead route for the whole test session until a
+	# manual restart - user hint 2026-12-12).  Bounce it so it re-connects
+	# through the fresh default route; procd brings it right back.
+	/etc/init.d/komari restart >/dev/null 2>&1 &
 }
 pdp_up() {
 	at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"IP\",\"$APN\"" 6 >/dev/null
