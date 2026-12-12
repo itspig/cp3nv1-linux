@@ -1,0 +1,55 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+@@ -1067,28 +1067,30 @@
+ 	struct sprd_hif *hif = &priv->hif;
+ 	struct tx_mgmt *tx_mgmt = (struct tx_mgmt *)hif->tx_mgmt;
+ 
+-	msg = get_cmdbuf(priv, vif, sizeof(*p), CMD_POWER_SAVE);
+-	if (!msg) {
+-		hif->fw_power_down = 1;
+-		return -ENOMEM;
+-	}
++	/*
++	 * CMD_POWER_SAVE / SPRD_HOST_WAKEUP_FW is never sent to this firmware.
++	 *
++	 * EVT_NEW_STATION handling calls sc2355_work_host_wakeup_fw() first,
++	 * and that is the command that killed the AP every time a client
++	 * associated (measured 2026-12-12, twice):
++	 *   [801.258] rx[EVT_STA_LUT_INDEX] / rx[EVT_NEW_STATION]
++	 *   [801.258] tx[CMD_POWER_SAVE]        <- this function, 30 us later
++	 *   [801.384] rx[EVT_BA] / tx[CMD_BA]
++	 *   [801.390] fw assert: cmd_tx.c line 2352
++	 * The firmware restart that follows takes the beacons off the air, so
++	 * the phone shows "obtaining IP address" and the SSID vanishes.
++	 *
++	 * The command only asks the firmware whether it is awake so the host
++	 * can release its tx queue.  This board keeps the chip awake anyway
++	 * (keep-radio-awake), so just tell the tx path the firmware is up and
++	 * skip the round trip; the wakeup is a no-op when it already is.
++	 */
++	(void)msg; (void)p; (void)r_buf; (void)r_len;
++	wl_debug("%s: skipped for this firmware\n", __func__);
++	hif->fw_awake = 1;
++	sc2355_tx_up(tx_mgmt);
+ 
+-	p = (struct cmd_power_save *)msg->data;
+-	p->sub_type = SPRD_HOST_WAKEUP_FW;
+-	p->value = 0;
+-	wl_debug("power_save [%s]\n", ps_subtype2str(p->sub_type));
+-
+-	ret = send_cmd_recv_rsp(priv, msg, &r_buf, &r_len);
+-
+-	if (!ret && r_buf == 1) {
+-		hif->fw_awake = 1;
+-		sc2355_tx_up(tx_mgmt);
+-	} else {
+-		hif->fw_awake = 0;
+-		wl_err("host wakeup fw cmd failed, ret=%d\n", ret);
+-	}
+-
+-	return ret;
++	return 0;
+ }
+ 
+ int sc2355_cmd_req_lte_concur(struct sprd_priv *priv, struct sprd_vif *vif,
