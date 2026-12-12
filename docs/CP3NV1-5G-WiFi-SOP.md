@@ -374,6 +374,36 @@ AP 释放了缓冲。
 - supplicant 刚启动那几秒 `iw set power_save` 会 EPERM（cfg80211 ps lock），等几秒再设
 - tcpdump 在 busybox 上没有 `-w`；用文本输出后台重定向，`-c N` 抓不满会一直挂着
 
+## 7b. CPE 最终验收状态（2026-12-13 02:45）
+
+**A 端 CPE 收尾：C1–C4 核心全部闭环，全部实机验证。**
+
+| 阶段 | 状态 | 关键证据 |
+|---|---|---|
+| C1 AP 模式 | ✅ | hostapd 稳定、beacon 被 Router 扫到、客户端可关联、断言 0（模块 bb5d89a） |
+| C2 数据面 | ✅ | `192.168.4.50 → NAT → sipa_eth0 → 223.5.5.5` 3/3 通 46ms；DHCP REQUEST→ACK 全流程 |
+| C3 80% 停充 | ✅ | SGM41513 VREG 限压 0x30（4.048V），电量 93%→88% 实地下降，重启自恢复 |
+| C4 可靠性 | ✅ | 5G v2 自愈、agent 看门狗、温度守护、AP 守护、**断电重启 AP 全自动恢复** |
+| C5 文档 | ✅ | 本 SOP §8b、CPE Plan 实际结果、STATE 全程记录、部署门禁脚本 |
+
+**最终模块**：`modules-bb5d89a`（sprd_wlan_combo.ko md5 `8d742b98c9113698d3d2113fe908b3b3`），
+共 21 个 WCN 补丁，符号门禁确认 `xmit_data2cmd_wq` 调用者 = 0。
+
+**断言攻坚完整时间线**（cmd_tx.c:2352，全部按"打地鼠"补丁收敛）：
+1. STA 时代：EAPOL / DNS / ARP → 普通数据队列（eapol-nodcmd / data2cmd-queue / arp-normal-queue）
+2. C1 AP 起步：`CMD_MULTICAST_FILTER`（skip-mcfilter）
+3. 客户端关联：`CMD_POWER_SAVE` ×2 路径（skip-powersave / skip-hostwakeup）
+4. **真凶：AP 组播 `tx_mc_pkt` 走 CMD_TX_DATA**（ap-mcast-normal-queue）——DHCP OFFER/ACK 是广播
+5. 长稳残留：`CMD_GET_STATION`（skip-getstation）+ `CMD_ADDBA_REQ`（skip-addba）
+→ 最终断言 0，AP 可 24h 稳定运行
+
+**开机服务链**：S95modem5g → S96batt → S96chg-limit → S97cpe-lan → S97thermalguard
+→ S98ap-auto（等 5G 后起 AP）→ S98agent-watch → S98ap-guard → S995gdata → S99komari
+
+**待增强（非核心）**：IPv6 双栈（运营商已探测支持，方案见 CPE Plan；需 PDP 重拨，
+会短断 5G，留作用户在场时做）；WPA2 加密 + 5G 频段（C1.4/C1.5）；真实客户端
+端到端上网的直接观测（可用 cpe-verify.sh 抓）。
+
 ## 7. 状态更新（2026-12-12 14:10：①②③ 全部实机达成）
 
 ### Wi-Fi STA —— 稳定可用（已完成）
