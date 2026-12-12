@@ -1,5 +1,5 @@
---- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c	2026-12-12 22:19:50.745228802 +0800
-+++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c	2026-12-12 22:19:50.765228960 +0800
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
 @@ -969,8 +969,20 @@
  		wl_debug("%s,AP mode, multicast bssid: %pM\n",
  			 __func__, skb->data);
