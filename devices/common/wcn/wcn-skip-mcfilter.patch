@@ -1,0 +1,32 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+index 97874c583..87e9d443d 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -159,11 +159,22 @@ static void cfg80211_do_work(struct work_struct *work)
+ 						     sprd_work->len);
+ 			break;
+ 		case SPRD_WORK_MC_FILTER:
+-			if (vif->mc_filter->mc_change)
+-				sprd_set_mc_filter(priv, vif,
+-						   vif->mc_filter->subtype,
+-						   vif->mc_filter->mac_num,
+-						   vif->mc_filter->mac_addr);
++			/*
++			 * CMD_MULTICAST_FILTER is not sent to this firmware.
++			 * Measured 2026-12-12, in AP mode hostapd brings the
++			 * interface up, the delayed MC filter work races two
++			 * back-to-back CMD_TX_DATA frames and the firmware
++			 * dies: the log is
++			 *   [426288]cid 1 tx[CMD_MULTICAST_FILTER]
++			 *   [426281]cid 1 tx[CMD_TX_DATA]
++			 *   [426284]cid 1 tx[CMD_TX_DATA]
++			 *   fw assert: WCN Assert in cmd_tx.c line 2352, 0
++			 * and the restart kills the beacons hostapd just
++			 * enabled.  The firmware receives all multicast
++			 * without the filter, which is fine for a CPE that
++			 * wants mcast/bcast anyway, so swallow the work item.
++			 */
++			wl_info("mc filter skipped for this firmware\n");
+ 			break;
+ 		case SPRD_WORK_NOTIFY_IP:
+ 			sprd_notify_ip(priv, vif, SPRD_IPV6, sprd_work->data);
