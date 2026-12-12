@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# CPE long-run monitor (see /root/cpe-steady.sh).  Not enabled by default:
+# start it by hand for a stability run.
+START=98
+STOP=10
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh /root/cpe-steady.sh
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}
