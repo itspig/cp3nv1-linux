@@ -37,6 +37,13 @@ one let bring-up get further:
                        switches it to "reset"), and both start_marlin() and
                        stop_marlin() refuse to run while it is set, so the
                        restart silently did nothing
+  wcn-keep-radio-awake the WCN chip's idle-sleep grant is refused by default
+                       (wcn_allow_cp_sleep=0): on this board the deep sleep
+                       turns the wifi radio completely deaf (no DTIM wake, no
+                       PS-poll; hostapd buffers every unicast frame and the
+                       air carries none of them).  A router must never miss
+                       downlink frames, so the chip stays awake forever and
+                       the wake path is left untouched.
   wcn-eapol-nodcmd     EAPOL is not sent through CMD_TX_DATA either: that
                        fast path asserts cmd_tx.c line 2352 on this firmware
                        while handling the frame.  EAPOL uses the normal data
@@ -77,7 +84,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-assert-recover.patch'),
            Path(__file__).with_name('wcn-npi-connect.patch'),
            Path(__file__).with_name('wcn-eapol-nodcmd.patch'),
-           Path(__file__).with_name('wcn-skip-qosmap.patch'))
+           Path(__file__).with_name('wcn-skip-qosmap.patch'),
+           Path(__file__).with_name('wcn-keep-radio-awake.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}
