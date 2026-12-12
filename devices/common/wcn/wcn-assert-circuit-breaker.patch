@@ -1,0 +1,80 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+index 1111111..2222222 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+@@ -216,6 +216,8 @@
+ #endif
+ 	struct mutex reset_lock;
+ 	int report_try;
++	/* consecutive assert-recovery restarts that never reopened a vif */
++	int assert_restart_tries;
+ 
+ 	struct modem_n79_info n79_info;
+ 
+@@ -370,6 +372,35 @@
+ {
+ 	int ack_before = wcn_get_loopcheck_ack_count();
+ 
++	/*
++	 * Circuit breaker.
++	 *
++	 * When the firmware asserts right after every restart, restarting it
++	 * again buys nothing and costs the whole machine: the 2026-12-12
++	 * AP-mode storm cycled restart -> assert -> restart for 25+ minutes,
++	 * every cycle stopped/started marlin (full 21 MB image over SDIO),
++	 * burned the CPU until load avg 5.2 and starved every userspace
++	 * process - komari exec, dropbear and the serial console all stopped
++	 * answering, and the only way out was a power cycle.
++	 *
++	 * A headless CPE must stay reachable even with a dead Wi-Fi chip, so
++	 * after five consecutive restarts that never brought an interface
++	 * back, give up: leave the firmware dead and let the rest of the
++	 * system (5G, usb0 management, the AP scripts) keep running.  The
++	 * counter is cleared in sprd_do_reset_delay_work() as soon as a vif
++	 * reopens successfully.
++	 */
++	if (hif->assert_restart_tries >= 5) {
++		if (hif->assert_restart_tries == 5)
++			wl_err("WCN assert recovery gave up after 5 restarts; "
++			       "leaving the wlan firmware dead so the rest of "
++			       "the system keeps running (re-load the driver or "
++			       "reboot to retry)\n");
++		hif->assert_restart_tries++;
++		return -EIO;
++	}
++	hif->assert_restart_tries++;
++
+ 	wl_info("%s: restarting the WCN firmware to recover from the assert\n",
+ 		__func__);
+ 	sprdwcn_bus_set_carddump_status(false);
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+index 3333333..4444444 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -340,15 +340,25 @@
+ 	 * is not allowed under a spinlock.  sc2355_reset_self() walks the same
+ 	 * list the same way.
+ 	 */
++	need_restart = false;
+ 	list_for_each_entry_safe(vif, tmp_vif, &priv->vif_list, vif_node) {
+ 		if (!vif->ndev)
+ 			continue;
+ 		sprd_uninit_fw(vif);
+ 		if (sprd_init_fw(vif))
+ 			wl_err("%s: reopen %s failed\n", __func__, vif->name);
+-		else
++		else {
+ 			wl_info("%s: reopened %s\n", __func__, vif->name);
++			need_restart = true;
++		}
+ 	}
++	/*
++	 * A recovery that really brought an interface back resets the
++	 * circuit breaker in sprd_hif_restart_fw(); one that did not leaves
++	 * the counter climbing until the breaker gives up.
++	 */
++	if (need_restart)
++		hif->assert_restart_tries = 0;
+ }
+ 
+ static void sprd_init_reset_delay_work(struct sprd_priv *priv)
