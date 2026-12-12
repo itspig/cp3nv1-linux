@@ -56,12 +56,22 @@ pdp_addr() {
 }
 configure_if() {
 	addr=$1
+	ip link set $IF mtu 1400 2>/dev/null   # 5G bearer path: 1500 breaks TLS/WS
 	ip link set $IF up 2>/dev/null
 	ip addr flush dev $IF 2>/dev/null
 	ip addr add "$addr/8" dev $IF 2>/dev/null
 	ethtool -K $IF tx off rx off 2>/dev/null
 	ip rule show | grep -q "from $addr" || ip rule add from "$addr" lookup 100 2>/dev/null
 	ip route replace default dev $IF table 100 2>/dev/null
+	# 5G is the WAN: make it the preferred default and drop the metric-0
+	# default that udhcpc installs on wlan0 (wifi-up puts a metric-20 one
+	# back as a fallback).  Keeps the CPE on 5G even though wlan0 (STA) may
+	# still be up during the transition; once wlan0 is an AP there is no
+	# competing default at all.
+	for gw in $(ip route show default dev wlan0 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") print $(i+1)}' | sort -u); do
+		ip route del default via "$gw" dev wlan0 2>/dev/null
+	done
+	ip route replace default dev $IF metric 5 2>/dev/null
 }
 pdp_up() {
 	at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"IP\",\"$APN\"" 6 >/dev/null
