@@ -27,6 +27,13 @@ STA 路线连续栽在命令通道 5 次，这是 CPE 唯一可能推不动的�
 | C1.4 | WPA2-PSK 加密 AP + 5G ch36（**避开 DFS 52-144**，SC2355 无雷达检测，hostapd 起不来）| 4-way 握手成功、吞吐正常 |
 | C1.5 | beacon/多客户端稳定性（≥2 STA、10 分钟、断言零增长） | 同 STA 标准 |
 
+**C1 实际结果（2026-12-12）**：C1.1–C1.3 达成（AP-ENABLED、Router 可扫到、客户端可关联且
+DHCP 走通）；但关联路径上连栽三个断言点，全部按"打地鼠"套路补掉：
+`CMD_MULTICAST_FILTER`（skip-mcfilter）→ `CMD_POWER_SAVE`（skip-powersave + skip-hostwakeup）
+→ **AP 组播走 CMD_TX_DATA**（ap-mcast-normal-queue，真凶：DHCP OFFER/ACK 都是广播）。
+C1.4（WPA2 + 5G ch36）与 C1.5（多客户端）未做。
+**教训**：补丁要对着 CI 的 pinned donor 写；部署前用 objdump 验证符号调用数为 0。
+
 参考：mu300-linux 的 5GHz hotspot 在同驱动上工作（80MHz），且明确"Never a DFS channel: the Wi-Fi driver cannot detect radar"——与我们经验一致。
 产物：`ap-up` init 脚本 + SOP §3b 实机化。
 
@@ -51,6 +58,19 @@ STA 路线连续栽在命令通道 5 次，这是 CPE 唯一可能推不动的�
 | C3.3 | **移植 sgm415xx 充电 IC 驱动**（vendor `sgm415xx-charger.c` 就在手：/tmp/tca tree）：拿到 charge_type/charge_behaviour sysfs + VREG/ICHG 编程 + 充电 status | 补齐 `status`(Charging/Full)，charger-manager 的"Cannot find sgm41513_charger"消失，整个充电栈闭环 |
 | C3.4 | **用户态充电守护（mu300 同款）**：`charge-limit 80` + `RESUME_AT 75` 滞回 5%；读 sc27xx-fgu CAPACITY，经 charge sysfs 停/启充电 | 交互最好（可调），依赖 C3.3 |
 | C3.5 | 电池 3 模块持久化：batt-up init 脚本（剥 BTF 版 .ko），加进 CI release 资产 | 开机即可读电池 |
+
+**C3 实际结果（2026-12-12）：80% 上限已实机达成，走的是计划外的第四条路。**
+- C3.5 完成：CI 原来只发布 5 个模块，电池栈（sprd_battery_info / sprd-charger-manager /
+  ump96xx_fuel_gauge）从未发布过，补进 release 清单后 `/sys/class/power_supply/sc27xx-fgu`
+  可用（capacity/voltage/current/temp/health/cycle）；`/etc/init.d/batt`（S96）开机按序加载。
+- **C3.1 用不上**：charger-manager 依赖 `sgm41513_charger` 这个 power_supply，而 SGM41513
+  **没有内核驱动绑定**（`/sys/bus/i2c/devices/2-001a/driver` 不存在），charger-manager probe
+  失败，`cm-fullbatt-soc` 无从生效。
+- **C3.2 直接可做**：SGM41513 在 I2C 2-0x1a，用户空间 i2c-tools 就能写 REG04（VREG =
+  3.856 V + code×32 mV）。`0x30` = 4.048 V ≈ 80% SoC。实测立即生效，重启/插拔都保持。
+  `CHG_CONFIG`（REG01 bit4）写了读回不变，不生效——限压是这里唯一可靠的旋钮。
+- C3.4 变体已落地：`/etc/init.d/chg-limit`（S96）按 capacity ≥800 / ≤750 滞回切换 VREG。
+- C3.3（移植内核驱动）未做，非必需：用户态已闭环，驱动化留作以后接标准 power_supply 接口。
 
 依据（公开+本地）：
 - mu300-linux（同 SoC 家族 UMS9620、mainline 6.18 + OpenWrt + 电池）已实现 `mu300-power charge-limit N`："charging stops at the limit and resumes 5 points below"，还有 pause/full/RESUME_AT——**本机照抄交互**。
