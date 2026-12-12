@@ -1,0 +1,43 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+index 1563932f3..8be5828a7 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+@@ -4014,6 +4014,26 @@ static int cmdevt_send_hang_received_cmd(struct sprd_priv *priv, struct sprd_vif
+ 	return send_cmd_recv_rsp(priv, msg, NULL, NULL);
+ }
+ 
++/*
++ * CP3NV1: the firmware asks the host whether it may drop into its low
++ * power state with an EVT_FW_PWR_DOWN event, and the host answers with
++ * CMD_POWER_SAVE/SPRD_FW_PWR_DOWN_ACK.  Once the ack goes out the radio
++ * stops listening properly: the arming/uwe5622 driver states the same
++ * handshake ("the chip sends PWR_DOWN ... if the kernel is also ready it
++ * replies with ACK", see armbian/uwe5622#18) and its fix is the same -
++ * ignore the event.  On this board ignoring it is mandatory, not a
++ * trade-off: with powersave allowed the chip reaches BTWF_IN_DEEPSLEEP
++ * and the radio is deaf - a router pinging it for 25 s delivers 1 frame
++ * of 25 and tcpdump on the AP sees zero icmp because hostapd holds every
++ * unicast frame waiting for a PS-poll that never comes.  Default 1
++ * (ignore / disabled) for the router profile; set disable_powersave=0 to
++ * restore stock phone power saving.
++ */
++static bool disable_powersave = true;
++module_param(disable_powersave, bool, 0644);
++MODULE_PARM_DESC(disable_powersave,
++		 "ignore the firmware FW_PWR_DOWN event so the radio never sleeps (default: 1)");
++
+ static int cmdevt_fw_power_down_ack(struct sprd_priv *priv, struct sprd_vif *vif)
+ {
+ 	struct sprd_msg *msg;
+@@ -4025,6 +4045,11 @@ static int cmdevt_fw_power_down_ack(struct sprd_priv *priv, struct sprd_vif *vif
+ 	int tx_num = 0;
+ 	struct sprd_cmd *cmd = &priv->cmd;
+ 
++	if (disable_powersave) {
++		wl_info("ignore FW_PWR_DOWN (disable_powersave=1)\n");
++		return 0;
++	}
++
+ 	if (hif->suspend_mode != SPRD_PS_RESUMED) {
+ 		printk_ratelimited("%s not resume, wait\n", __func__);
+ 		__pm_stay_awake(cmd->wake_lock);

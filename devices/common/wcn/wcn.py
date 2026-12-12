@@ -44,6 +44,10 @@ one let bring-up get further:
                        air carries none of them).  A router must never miss
                        downlink frames, so the chip stays awake forever and
                        the wake path is left untouched.
+  wcn-disable-fw-pwrdown the firmware FW_PWR_DOWN event is ignored (module
+                       param disable_powersave=1 by default) so the radio
+                       never drops into its low-power/deep-sleep state where
+                       it is deaf to downlink.  Same fix as armbian/uwe5622#18.
   wcn-eapol-nodcmd     EAPOL is not sent through CMD_TX_DATA either: that
                        fast path asserts cmd_tx.c line 2352 on this firmware
                        while handling the frame.  EAPOL uses the normal data
@@ -85,7 +89,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-npi-connect.patch'),
            Path(__file__).with_name('wcn-eapol-nodcmd.patch'),
            Path(__file__).with_name('wcn-skip-qosmap.patch'),
-           Path(__file__).with_name('wcn-keep-radio-awake.patch'))
+           Path(__file__).with_name('wcn-keep-radio-awake.patch'),
+           Path(__file__).with_name('wcn-disable-fw-pwrdown.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}
