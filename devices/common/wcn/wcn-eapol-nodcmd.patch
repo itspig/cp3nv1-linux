@@ -1,0 +1,75 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+index c8d0d077c..25cc85aec 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+@@ -674,9 +674,16 @@ static netdev_tx_t iface_start_xmit(struct sk_buff *skb, struct net_device *ndev
+ 	if (ret == NETDEV_TX_OK || ret == NETDEV_TX_BUSY)
+ 		return ret;
+ 
+-	/* do not send packet before connected */
++	/* do not send packet before connected.
++	 * Exception: an 802.1X frame must be allowed while sm_state is still
++	 * SPRD_CONNECTING.  The 4-way handshake starts from the connect event
++	 * before sm_state is flipped to CONNECTED, so gating EAPOL on
++	 * CONNECTED would drop the very frame the handshake needs.  Only EAPOL
++	 * is let through here; all other station data still waits.
++	 */
+ 	if (((vif->mode == SPRD_MODE_STATION || vif->mode == SPRD_MODE_STATION_SECOND) &&
+-	     vif->sm_state != SPRD_CONNECTED) ||
++	     vif->sm_state != SPRD_CONNECTED &&
++	     skb->protocol != cpu_to_be16(ETH_P_PAE)) ||
+ 	    ((vif->mode != SPRD_MODE_STATION && vif->mode != SPRD_MODE_STATION_SECOND) &&
+ 	     !(vif->state & VIF_STATE_OPEN))) {
+ 		printk_ratelimited("%s, %d, error! should not send this data\n",
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+index b07344aa4..0ad9e9557 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+@@ -2192,19 +2192,38 @@ int sc2355_tx_special_data(struct sk_buff *skb, struct net_device *ndev)
+ {
+ 	int ret = -1;
+ 
++	/*
++	 * 802.1X/WAPI frames are deliberately NOT sent through the CMD_TX_DATA
++	 * fast path.  On this SC2355 firmware that path asserts in cmd_tx.c
++	 * line 2352 while it handles the frame: measured 2026-12-12 the log is
++	 *   RX special data: 802.1x
++	 *   send 802.1X frame by CMD_TX_DATA
++	 *   tx[CMD_TX_DATA]
++	 *   fw assert: WCN Assert in cmd_tx.c line 2352, 0
++	 *   [CMD_TX_DATA]rsp timeout
++	 * 4 ms apart, and every 4-way handshake dies because the firmware
++	 * restarts mid-association and hif->exit then drops the EAPOL.  The
++	 * failure is a race (some CMD_TX_DATA go through, the ones right after
++	 * a (re)association do not), which is exactly why the fast command
++	 * path is the wrong one for EAPOL here: the ordinary data queue waits
++	 * for the peer's LUT entry to be installed, the fast command path
++	 * assumes it already is.  Returning 1 sends the frame down the normal
++	 * data path in iface_start_xmit(); the maintainers of sibling trees
++	 * (mu300 / t508n) made the same call for every other CMD_TX_DATA user
++	 * because "using CMD_TX_DATA ... can wedge the firmware command queue
++	 * and assert CP2".
++	 */
+ 	if (skb->protocol == cpu_to_be16(ETH_P_PAE) ||
+ 		skb->protocol == cpu_to_be16(WAPI_TYPE)) {
+-		wl_err("send %s frame by CMD_TX_DATA\n",
+-		skb->protocol == cpu_to_be16(ETH_P_PAE) ? "802.1X" : "WAI");
+-		if (sc2355_xmit_data2cmd_wq(skb, ndev) == -EAGAIN)
+-			return NETDEV_TX_BUSY;
+-		return NETDEV_TX_OK;
+-	} else {
+-		ret = sprd_tx_filter_packet(skb, ndev);
+-		if (!ret)
+-			return NETDEV_TX_OK;
++		wl_info("send %s frame via normal data path (not CMD_TX_DATA)\n",
++			skb->protocol == cpu_to_be16(ETH_P_PAE) ? "802.1X" : "WAPI");
++		return 1;
+ 	}
+ 
++	ret = sprd_tx_filter_packet(skb, ndev);
++	if (!ret)
++		return NETDEV_TX_OK;
++
+ 	return ret;
+ }
+ /* if err, the caller judge the skb if need free,

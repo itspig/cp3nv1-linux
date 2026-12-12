@@ -37,6 +37,11 @@ one let bring-up get further:
                        switches it to "reset"), and both start_marlin() and
                        stop_marlin() refuse to run while it is set, so the
                        restart silently did nothing
+  wcn-eapol-nodcmd     EAPOL is not sent through CMD_TX_DATA either: that
+                       fast path asserts cmd_tx.c line 2352 on this firmware
+                       while handling the frame.  EAPOL uses the normal data
+                       queue (which waits for the peer LUT), and the "not
+                       connected" gate lets EAPOL through while CONNECTING.
   wcn-npi-connect      the connect path sends an ACS NPI message
                        (CMD_NPI_MSG) right before CMD_CONNECT as a workaround
                        from an older firmware; this one asserts in cmd_tx.c
@@ -70,7 +75,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-scan-random-mac.patch'),
            Path(__file__).with_name('wcn-probereq-ie.patch'),
            Path(__file__).with_name('wcn-assert-recover.patch'),
-           Path(__file__).with_name('wcn-npi-connect.patch'))
+           Path(__file__).with_name('wcn-npi-connect.patch'),
+           Path(__file__).with_name('wcn-eapol-nodcmd.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}
