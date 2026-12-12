@@ -1,80 +1,79 @@
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-index 1111111..2222222 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -216,6 +216,8 @@
+@@ -216,6 +216,9 @@
  #endif
  	struct mutex reset_lock;
  	int report_try;
-+	/* consecutive assert-recovery restarts that never reopened a vif */
-+	int assert_restart_tries;
++	/* restart rate limiter: see sprd_hif_restart_fw() */
++	ktime_t assert_restart_last;
++	int assert_restart_streak;
  
  	struct modem_n79_info n79_info;
  
-@@ -370,6 +372,35 @@
+@@ -366,9 +369,65 @@
+  * the lock held, loadavg pinned at exactly 1.00, and no assert ever
+  * recovered again).
+  */
++/* minimum spacing between two assert-recovery restarts, and how many of
++ * them may run back-to-back before the breaker latches
++ */
++#define WCN_RESTART_MIN_GAP_MS	20000	/* 20 s between restarts */
++#define WCN_RESTART_MAX_STREAK	5	/* then give up */
++
+ static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
  {
  	int ack_before = wcn_get_loopcheck_ack_count();
- 
++	s64 gap_ms;
++
 +	/*
-+	 * Circuit breaker.
++	 * Circuit breaker / rate limiter.
 +	 *
-+	 * When the firmware asserts right after every restart, restarting it
++	 * When the firmware asserts again right after a restart, restarting it
 +	 * again buys nothing and costs the whole machine: the 2026-12-12
 +	 * AP-mode storm cycled restart -> assert -> restart for 25+ minutes,
-+	 * every cycle stopped/started marlin (full 21 MB image over SDIO),
-+	 * burned the CPU until load avg 5.2 and starved every userspace
-+	 * process - komari exec, dropbear and the serial console all stopped
-+	 * answering, and the only way out was a power cycle.
++	 * every cycle stopped and started marlin (full 21 MB image over SDIO),
++	 * burned the CPU until load average 5.2 and starved *every* userspace
++	 * process - komari exec hung with its TCP still connected, dropbear
++	 * accepted nothing, the serial console printed no output at all, and
++	 * the only way out was a power cycle by hand.
 +	 *
-+	 * A headless CPE must stay reachable even with a dead Wi-Fi chip, so
-+	 * after five consecutive restarts that never brought an interface
-+	 * back, give up: leave the firmware dead and let the rest of the
-+	 * system (5G, usb0 management, the AP scripts) keep running.  The
-+	 * counter is cleared in sprd_do_reset_delay_work() as soon as a vif
-+	 * reopens successfully.
++	 * A headless CPE must stay reachable even with a dead Wi-Fi chip, so:
++	 *
++	 *  - restarts are spaced at least WCN_RESTART_MIN_GAP_MS apart.  A
++	 *    storm that "succeeds" (vif reopens) but asserts again 3 s later
++	 *    would otherwise reset any consecutive-failure counter forever;
++	 *    measuring the gap catches exactly that pattern.
++	 *  - after WCN_RESTART_MAX_STREAK restarts in one such window the
++	 *    breaker latches: the helper refuses to restore the flags, so the
++	 *    firmware stays dead and the rest of the system (5G, usb0
++	 *    management, dropbear, the AP scripts) keeps running.  Reload the
++	 *    driver or reboot to retry.
++	 *
++	 * A lone assert on a healthy system still recovers: the first restart
++	 * is never delayed and the streak is cleared once a vif reopens and
++	 * no further assert follows within the gap.
 +	 */
-+	if (hif->assert_restart_tries >= 5) {
-+		if (hif->assert_restart_tries == 5)
-+			wl_err("WCN assert recovery gave up after 5 restarts; "
-+			       "leaving the wlan firmware dead so the rest of "
-+			       "the system keeps running (re-load the driver or "
-+			       "reboot to retry)\n");
-+		hif->assert_restart_tries++;
++	if (hif->assert_restart_streak >= WCN_RESTART_MAX_STREAK) {
++		if (hif->assert_restart_streak == WCN_RESTART_MAX_STREAK) {
++			hif->assert_restart_streak++;
++			wl_err("WCN assert recovery gave up after %d restarts; "
++			       "leaving the wlan firmware dead so the rest of the "
++			       "system keeps running (reload the driver or reboot "
++			       "to retry)\n", WCN_RESTART_MAX_STREAK);
++		}
 +		return -EIO;
 +	}
-+	hif->assert_restart_tries++;
-+
++	gap_ms = ktime_to_ms(ktime_sub(ktime_get(), hif->assert_restart_last));
++	if (gap_ms >= 0 && gap_ms < WCN_RESTART_MIN_GAP_MS) {
++		hif->assert_restart_streak++;
++		wl_info("%s: %lld ms after the previous restart, streak %d/%d\n",
++			__func__, (long long)gap_ms, hif->assert_restart_streak,
++			WCN_RESTART_MAX_STREAK);
++	} else {
++		hif->assert_restart_streak = 1;
++	}
++	hif->assert_restart_last = ktime_get();
+ 
  	wl_info("%s: restarting the WCN firmware to recover from the assert\n",
  		__func__);
- 	sprdwcn_bus_set_carddump_status(false);
-diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-index 3333333..4444444 100755
---- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-+++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -340,15 +340,25 @@
- 	 * is not allowed under a spinlock.  sc2355_reset_self() walks the same
- 	 * list the same way.
- 	 */
-+	need_restart = false;
- 	list_for_each_entry_safe(vif, tmp_vif, &priv->vif_list, vif_node) {
- 		if (!vif->ndev)
- 			continue;
- 		sprd_uninit_fw(vif);
- 		if (sprd_init_fw(vif))
- 			wl_err("%s: reopen %s failed\n", __func__, vif->name);
--		else
-+		else {
- 			wl_info("%s: reopened %s\n", __func__, vif->name);
-+			need_restart = true;
-+		}
- 	}
-+	/*
-+	 * A recovery that really brought an interface back resets the
-+	 * circuit breaker in sprd_hif_restart_fw(); one that did not leaves
-+	 * the counter climbing until the breaker gives up.
-+	 */
-+	if (need_restart)
-+		hif->assert_restart_tries = 0;
- }
- 
- static void sprd_init_reset_delay_work(struct sprd_priv *priv)
