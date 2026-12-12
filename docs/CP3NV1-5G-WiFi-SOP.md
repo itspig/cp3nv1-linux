@@ -503,6 +503,71 @@ gh api "repos/actions/checkout/contents/action.yml?ref=v5" --jq '.content' \
 **命中率数字待 `75aaf63` 这轮构建的 `ccache --show-stats` 实证**。
 
 
+## 8b. CPE 模式配方（2026-12-12 实机验证）
+
+### 8b.1 AP 起来（`/root/ap-test2.sh`）
+前置：`wifi-up` 已禁用、`sprd_wlan_combo` 未加载（干净启动态），`hap.conf` 为
+`hw_mode=g / channel=6 / ssid=CP3NV1 / auth_algs=1`（开放网络，测试用）。
+
+```
+iw dev wlan0 set type __ap      # rc=0，断言 0
+ip link set wlan0 address 40:45:da:1a:2b:3c
+ip link set wlan0 up            # rc=0，断言 0
+hostapd -B -P /var/run/hostapd-wlan0.pid -f /root/ap.out /root/hap.conf
+```
+`ap.out` 常常是 0 字节（`-B` 模式下日志没落地），**判断 AP 是否起来要看
+`iw dev wlan0 info`（type/ssid）+ Router 侧扫描**，不要只看 ap.out。
+
+### 8b.2 CPE 局域网（`/root/cpe-lan.sh`，开机自启 S97cpe-lan）
+**netifd 不收编驱动创建的 wlan\* 设备**（`ifstatus cpe` → `NO_DEVICE`），
+所以不要走 uci network/dhcp 那条路。可用做法：
+- 地址：`ip addr add 192.168.4.1/24 dev wlan0`
+- DHCP：独立 dnsmasq 实例 **必须带 `--port=0`**（关 DNS，否则 :53 与系统
+  dnsmasq 冲突 → "Address in use" 起不来）；DHCP :67 是按接口的，wlan0 空闲
+- 防火墙：`uci add_list firewall.@zone[0].device='wlan0'` +
+  `firewall.@zone[1].device='sipa_eth0'` → `fw4 reload` 直接按设备生成
+  `iifname/oifname` 规则（含 lan→wan forward 与 masquerade），绕开 netifd
+- DNS：系统 dnsmasq 是 `bind-dynamic`，wlan0 有地址后会自动监听
+  `192.168.4.1:53`，客户端拿它当 DNS 即可
+
+### 8b.3 80% 充电上限（`/root/chg-limit.sh`，开机自启 S96chg-limit）
+SGM41513 在 **I2C 2-0x1a**，且**没有内核驱动绑定**（`/sys/bus/i2c/devices/2-001a/driver`
+不存在），用户空间用 i2c-tools 直接控制。已装 `apk add i2c-tools`。
+
+- `REG04 bits[7:3] = VREG = 3.856 V + code*32 mV`：`0x90`=4.432 V（满充，默认）、
+  `0x30`=4.048 V（≈80% SoC，本包 4350 mAh / 15715 循环）
+- **实测 `CHG_CONFIG`（REG01 bit4）写了不生效**（`i2cset 0x8b` 读回仍是 `0x9b`），
+  **VREG 写入立即生效**——限压是硬件级，重启/USB 插拔/看门狗都不会把它放开
+- i2cset 不带 `-m` 掩码时**直接写整字节**：`i2cset -y 2 0x1a 0x04 0x30`
+  （带掩码的位置参数写法会让芯片拒收，当时踩过这个坑）
+- 阈值：`capacity >= 800` 降压，`<= 750` 恢复（同 mu300-linux 的 5 点滞回）
+- 实机效果：93.7% → 88.6%，`current_now=-365000`（放电），电池 21 °C
+
+### 8b.4 客户端关联：CMD_TX_DATA 的最后一条活路（关键坑）
+AP 能起来、能被扫到，但**客户端一关联就消失**（手机显示"正在获取 IP 地址"）。
+根因链（2026-12-12 三次复现后闭合）：
+
+```
+客户端关联 (EVT_NEW_STATION) → AP 发 DHCP OFFER（UDP 广播）
+  → tx_mc_pkt()：AP 模式组播帧强制走 CMD_TX_DATA
+  → 固件断言 cmd_tx.c:2352 → 固件重启 → beacon 消失
+  → 60 s 后 cfg80211 reg_check_chans_work 遍历被撕裂的 wdev_list → 内核 oops
+```
+
+**为什么之前一直没修到**：eapol/dns/arp 三个补丁是照着另一个 donor revision 写的，
+而 CI 构建用的 pinned `Enceka/linux-lts-e5@020b970e` 里组播走的是**独立的
+`tx_mc_pkt()`**，没有任何补丁碰过它。源码 grep 在错误的基线上永远显示"已清零"。
+
+**部署门禁（`scripts/deploy-module.sh`）**：反汇编 release 产物，确认
+`sc2355_xmit_data2cmd_wq` 的**调用者数 = 0** 才允许上机。这是唯一可靠的检查方式。
+
+### 8b.5 已知次生雷
+任何固件断言之后约 60 秒，`reg_check_chans_work` 会因为驱动 fw-restart 路径
+留下的 wdev_list 撕裂而 NULL deref（`pc reg_check_chans_work+0x1f0`，
+地址 0xcc），整个内核 oops → 系统假死（SSH 能建连但命令不返回）。
+**断言源头消灭后此雷休眠**；若以后仍偶发断言，需要在驱动 fw-restart 路径修
+wdev 清理（C4 范畴）。
+
 ## 9. 主机 ↔ 手机文件传输（唯一正路，别绕）
 
 **反例（踩过）**：直接在手机上 `wget` GitHub/gh-proxy。手机默认路由走 usb0（无外网），
