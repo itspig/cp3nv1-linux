@@ -326,6 +326,39 @@ netsh interface ip delete arpcache
 | 串口只回显不执行 | 手机死机 | console 会话卡死（长命令折行后常见），长按电源重启；手机系统其实活着 |
 | 手机 `wget` 外网失败 `Operation not permitted` | 5G 坏了 | 默认路由在 usb0（无外网），走 §9 的主机 HTTP 服务 |
 
+## 6a. Wi-Fi 三个已定案根因（2026-12-12，全部实机复现+修复）
+
+| # | 根因 | 现象 | 修复 |
+|---|---|---|---|
+| 1 | EAPOL 被 `sprd_tx_special_data()` 塞进 `CMD_TX_DATA` 快速命令通道，固件处理该帧时 `cmd_tx.c:2352` 断言 | 关联后 4 次握手永远完不成（M2 发出即断言），反复重连 | `wcn-eapol-nodcmd.patch`：EAPOL/WAPI 走普通数据队列，普通队列会等 peer LUT |
+| 2 | 芯片空闲即发 `EVT_FW_PWR_DOWN`/`req_slp` 请求，主机批准后 `BTWF_IN_DEEPSLEEP` **射频全聋（无 DTIM 唤醒）** → hostapd 永久缓冲单播 | 自己 ping 外网通（TX 后短窗口醒着），路由器 ping 手机 0% 收；tcpdump 在 AP 侧抓不到任何 ICMP | `wcn-keep-radio-awake.patch`（拒绝 AON 睡眠 grant，`wcn_allow_cp_sleep=0`）+ `wcn-disable-fw-pwrdown.patch`（忽略 FW_PWR_DOWN，`disable_powersave=1`）；同 armbian/uwe5622#18 |
+| 3 | `tx_filter_ip_pkt()` 把 **DNS/DHCP/vowifi/RTSP 上行帧**强制 `is_data2cmd` 走 `CMD_TX_DATA`，固件处理偶发断言 | ping 纯 IP 全绿，一解析域名就掉线；每 1-3 分钟断言重启固件、断连 | `wcn-data2cmd-queue.patch`：该分支 `return 1` 落回普通数据队列 |
+
+三者的共同教训：**这块 W23.30.1 固件的 CMD_TX_DATA 快速命令路径本身是雷区**——EAPOL/DNS/DHCP 全部移到普通数据队列后，雷区不再被踩。命令路径只留给管理命令（SCAN/CONNECT/SET_IE 等）。
+
+## 6b. Wi-Fi 下行不回包排查实录（2026-12-12 上午，供以后复用）
+
+现象：手机关联成功、自己 ping 外网全通，但路由器 ping 手机 100% 丢。三层证据定位根因：
+
+1. **手机 netdev rx**：静默 12 s 只 +1（路由器发了 25 个 ping）——帧根本没到驱动
+2. **/proc/net/snmp Icmp InMsgs**：完全不动——到 IP 层的 ICMP 为 0（rx 的少量增长是 RA/组播）
+3. **路由器 `tcpdump -i wl1-ap0 icmp`**：空口上没有任何 ICMP——hostapd 把单播全缓冲在 per-STA PS buffer
+
+结论：芯片空闲即发 `req_slp` 中断请求深睡，主机 `slp_allow_sleep()` 批准后进入
+`BTWF_IN_DEEPSLEEP`——**本板上这个深睡没有 DTIM 唤醒，wifi 射频彻底聋**；空口 PM 位
+保持置位，hostapd 永远等不到 PS-Poll。自己 ping 得通只是因为 TX 后短窗口内芯片醒着、
+AP 释放了缓冲。
+
+修法（b8e2998，`wcn-keep-radio-awake.patch`）：拒绝睡眠 grant（模块参数
+`wcn_allow_cp_sleep=0`，默认拒绝），wake 路径不动。手机省电模式可用
+`wcn_allow_cp_sleep=1` 恢复。
+
+排查时三个坑：
+- 手机 fw4 防火墙 input 默认 drop 非 usb0 入站——测下行前先
+  `nft insert rule inet fw4 input iifname "wlan0" accept`，否则会把"防火墙丢"误判为"空口丢"
+- supplicant 刚启动那几秒 `iw set power_save` 会 EPERM（cfg80211 ps lock），等几秒再设
+- tcpdump 在 busybox 上没有 `-w`；用文本输出后台重定向，`-c N` 抓不满会一直挂着
+
 ## 7. 当前未完成项（2026-12-11 21:00 更新）
 
 - **Wi-Fi STA 关联**：待装 `modules-0017c48` 的 `sprd_wlan_combo.ko`（含 `wcn-sync-gap`）后验证。

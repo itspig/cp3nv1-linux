@@ -1,0 +1,22 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+index b07344aa4..9dc557ca1 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+@@ -2168,8 +2168,15 @@ int sprd_tx_filter_packet(struct sk_buff *skb, struct net_device *ndev)
+ 			}
+ 		spin_unlock_bh(&adap_info.adap_lock);
+ 
+-		sc2355_xmit_data2cmd_wq(skb, ndev);
+-		return NETDEV_TX_OK;
++		/* CP3NV1: never send ARP over CMD_TX_DATA.
++		 * The W23.30.1 firmware asserts (cmd_tx.c:2352) on data
++		 * frames pushed through the command channel, and an ARP
++		 * reply is exactly the frame a router ping elicits - so
++		 * this path is what made the downlink collapse the moment
++		 * it was probed.  Return 1 so the caller uses the normal
++		 * data queue, like EAPOL and the IP filter already do.
++		 */
++		return 1;
+ 	}
+ 	if (ethhdr->h_proto == htons(ETH_P_TDLS))
+ 		wl_info("incoming TDLS packet\n");
