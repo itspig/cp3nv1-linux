@@ -44,6 +44,10 @@ one let bring-up get further:
                        air carries none of them).  A router must never miss
                        downlink frames, so the chip stays awake forever and
                        the wake path is left untouched.
+  wcn-skip-power-backoff the periodic EVT_FRESH_POWER_BO answer
+                       CMD_POWER_SAVE/SET_POWER_BACKOFF is skipped (module
+                       param disable_power_backoff=1); this firmware asserts
+                       cmd_tx.c:2352 on it every 1-2 minutes.
   wcn-data2cmd-queue    DNS/DHCP/vowifi/RTSP frames are no longer forced
                        onto the CMD_TX_DATA command path (tx_filter_ip_pkt);
                        the firmware asserts cmd_tx.c:2352 there, once per few
@@ -96,7 +100,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-skip-qosmap.patch'),
            Path(__file__).with_name('wcn-keep-radio-awake.patch'),
            Path(__file__).with_name('wcn-disable-fw-pwrdown.patch'),
-           Path(__file__).with_name('wcn-data2cmd-queue.patch'))
+           Path(__file__).with_name('wcn-data2cmd-queue.patch'),
+           Path(__file__).with_name('wcn-skip-power-backoff.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}

@@ -1,0 +1,38 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+index 8be5828a7..247e40580 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+@@ -2379,12 +2379,33 @@ int sc2355_set_sar(struct sprd_priv *priv, struct sprd_vif *vif,
+ 	return send_cmd_recv_rsp(priv, msg, NULL, NULL);
+ }
+ 
++/*
++ * CP3NV1: the firmware emits EVT_FRESH_POWER_BO periodically (roughly
++ * every 1-2 minutes) and the driver answers with CMD_POWER_SAVE /
++ * SPRD_SET_POWER_BACKOFF.  This firmware asserts cmd_tx.c line 2352 on
++ * that answer - measured 2026-12-12 at t=297.8 and t=315.3, each within
++ * 5 ms of "power_save [SET_POWER_BACKOFF] tx[CMD_POWER_SAVE]", and every
++ * assert restarts the firmware and drops the link.  A TX power backoff is
++ * a regulatory/thermal nicety; a fixed router running at default TX power
++ * is fine, and the recurring assert it costs is not.  Skip it.  Set
++ * disable_power_backoff=0 to send it again.
++ */
++static bool disable_power_backoff = true;
++module_param(disable_power_backoff, bool, 0644);
++MODULE_PARM_DESC(disable_power_backoff,
++		 "do not send CMD_POWER_SAVE/SET_POWER_BACKOFF (default: 1, firmware asserts on it)");
++
+ int sc2355_set_power_backoff(struct sprd_priv *priv, struct sprd_vif *vif,
+ 			     struct sprd_power_backoff *data)
+ {
+ 	struct sprd_msg *msg;
+ 	struct cmd_set_power_backoff *p;
+ 
++	if (disable_power_backoff) {
++		wl_info("skip SET_POWER_BACKOFF (firmware asserts on it)\n");
++		return 0;
++	}
++
+ 	msg = get_cmdbuf(priv, vif, sizeof(*p), CMD_POWER_SAVE);
+ 	if (!msg)
+ 		return -ENOMEM;
