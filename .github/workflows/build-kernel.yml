@@ -163,9 +163,24 @@ jobs:
             echo "$m: $(stat -c%s "$OUT/rel/$m.ko") bytes (BTF stripped)"
           done
           TAG="modules-${GITHUB_SHA::7}"
-          gh release create "$TAG" --title "modules ${GITHUB_SHA::7}" \
-            --notes "BTF-stripped .ko files, direct-download via gh-proxy" --prerelease \
-            --target "$GITHUB_SHA" 2>/dev/null || true
+          # Create the tag first: gh release create --target needs an existing
+          # commit-ish and while two builds share one repo the API can answer
+          # 422 "tag_name is not a valid tag" (measured 2026-12-12, run
+          # 48970230089 lost its modules to that - the old `|| true` hid it and
+          # the upload then failed with "release not found").  Create the tag
+          # explicitly, then create the release without --target, retrying.
+          git tag -f "$TAG" "$GITHUB_SHA" 2>/dev/null || true
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" \
+            -f sha="$GITHUB_SHA" >/dev/null 2>&1 || true
+          for i in 1 2 3; do
+            gh release create "$TAG" --title "modules ${GITHUB_SHA::7}" \
+              --notes "BTF-stripped .ko files, direct-download via gh-proxy" \
+              --prerelease 2>&1 | sed "s/^/release create try $i: /" || true
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 5
+          done
+          gh release view "$TAG" >/dev/null || {
+            echo "::error::could not create release $TAG"; exit 1; }
           gh release upload "$TAG" "$OUT/rel/"*.ko --clobber
           echo "direct URL pattern:"
           echo "  https://gh-proxy.com/https://github.com/itspig/cp3nv1-linux/releases/download/$TAG/sprd_wlan_combo.ko"
