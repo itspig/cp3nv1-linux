@@ -37,6 +37,13 @@ one let bring-up get further:
                        switches it to "reset"), and both start_marlin() and
                        stop_marlin() refuse to run while it is set, so the
                        restart silently did nothing
+  wcn-noslp            the WCN chip sleep machinery is disabled for this
+                       board (unisoc_wcn_slp = false).  With sleep enabled
+                       the firmware enters protocol power-save between
+                       transfers, the AP buffers our unicast at DTIM and the
+                       buffered frames are never re-delivered: AP->phone ping
+                       is 0/8 while the phone->AP direction works.  A router
+                       keeps the chip awake instead.
   wcn-eapol-nodcmd     EAPOL is not sent through CMD_TX_DATA either: that
                        fast path asserts cmd_tx.c line 2352 on this firmware
                        while handling the frame.  EAPOL uses the normal data
@@ -77,7 +84,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-assert-recover.patch'),
            Path(__file__).with_name('wcn-npi-connect.patch'),
            Path(__file__).with_name('wcn-eapol-nodcmd.patch'),
-           Path(__file__).with_name('wcn-skip-qosmap.patch'))
+           Path(__file__).with_name('wcn-skip-qosmap.patch'),
+           Path(__file__).with_name('wcn-noslp.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}

@@ -1,0 +1,32 @@
+diff --git a/drivers/unisoc_platform/sprdwcn/sprd_wcn.c b/drivers/unisoc_platform/sprdwcn/sprd_wcn.c
+index 888e2e448..85d53b7c2 100644
+--- a/drivers/unisoc_platform/sprdwcn/sprd_wcn.c
++++ b/drivers/unisoc_platform/sprdwcn/sprd_wcn.c
+@@ -91,7 +91,26 @@ static const struct wcn_match_data g_integ_wcn_data = {
+ 
+ static const struct wcn_match_data g_marlin3lite_sdio_data = {
+ 	.unisoc_wcn_sdio = true,
+-	.unisoc_wcn_slp = true,
++	/*
++	 * CP3NV1 bring-up: sleep management disabled on purpose.
++	 *
++	 * The whole slp_mgr / sdiohal wakeup machinery exists to let the WCN
++	 * chip deep-sleep between transfers.  With unisoc_wcn_slp = true the
++	 * chip enters protocol power-save as soon as the host TX queues run
++	 * empty, and every sdiohal_cp_tx/rx_wakeup() pair sends the firmware
++	 * a CMD_POWER_SAVE suspend/resume (visible in dmesg as tx[CMD_POWER_SAVE]
++	 * every 15-25 s).  The AP then buffers our unicast (PM bit set) and
++	 * delivers it at DTIM - but this W23.30.1 firmware on SDIO never
++	 * re-delivers those buffered frames to the host: measured 2026-12-12,
++	 * a phone associated with COMPLETED and a working uplink (phone->AP
++	 * ping 5/5) still showed AP->phone 0/8, 0/6, 0/5 with the AP ARP entry
++	 * stuck at FAILED - only frames that arrived inside the short window
++	 * right after our own TX made it through.  As a mains-powered router
++	 * the device never needs the chip asleep, so keep it awake: with
++	 * unisoc_wcn_slp = false every sdiohal_cp_*_wakeup()/sleep() returns
++	 * immediately, slp_allow_sleep() is never called and downlink works.
++	 */
++	.unisoc_wcn_slp = false,
+ 	.unisoc_wcn_m3lite = true,
+ };
+ 
