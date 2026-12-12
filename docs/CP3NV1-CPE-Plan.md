@@ -94,6 +94,21 @@ C1.4（WPA2 + 5G ch36）与 C1.5（多客户端）未做。
 - STATE.md 持续记录；关键坑进 SOP"坑"节
 - 本计划勾项归档
 
+## IPv6 待办（探测已确认可行，2026-12-12）
+探测（`+CGDCONT=2,"IPV4V6","3gnet"` + `+CGACT=1,2`）确认**运营商支持双栈**：
+返回 IPv6 地址（Unisoc 点分格式 `24.240.139.249.118.177.12.180` → `18f0:8bf9:76b1:0cb4`）
+与 IPv6 DNS `2408:8001:2000:3::...`。当前没拿到 v6 只因拨号请求的是 `"IP"`（纯 v4）。
+
+实现三步（需在用户在场时做，每次 PDP 重拨会断 5G 30-60 s）：
+1. `5g-data.sh` 改 `+CGDCONT=1,"IPV4V6",$APN`，失败自动降级回 `"IP"`
+2. IPv6 承载需 `+CGDATA="M-ETHER",<v6 cid>` 建通道；找到对应 `sipa_ethN` 配
+   `ip -6 addr add` + 默认路由（Unisoc 点分地址需转成冒号格式）
+3. wlan0 配 ULA `fd00:4::1/64`，odhcpd 在 wlan0 发 RA，IPv6 转发用 NPTv6
+   （IPv6 无 NAT masquerade）；fw4 zone device 已含 wlan0/sipa_eth0
+
+源码证据：`sipa_eth.c` 已处理 IPv6 转发包（"IPv6 forwarding packet is without
+ethernet header"），驱动层支持 v6 转发。
+
 ## 2. 排序依据与风险
 
 ```
