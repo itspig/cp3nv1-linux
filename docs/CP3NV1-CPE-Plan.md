@@ -93,3 +93,20 @@ C1(AP打通) ──► C2(CPE数据面) ──► C3(电池充电) ──► C4(
 | [sprd-linux-devs/e5-linux](https://github.com/sprd-linux-devs/e5-linux) | UMS9621 手机 OpenWrt 25.12.5 | 手机→OpenWrt 的安装器/保护机制 |
 | [SGM41513 数据手册](https://www.sg-micro.com/rect/assets/58a4fe4d-da1d-49a3-b312-5664211d9016/SGM41513_SGM41513A_SGM41513D.pdf) | 本机充电 IC | VREG/ICHG 寄存器编程范围 |
 | 本地 vendor 树 /tmp/tca | UMS9620 Android13 5.4 | `sgm415xx-charger.c`、sprd charger-manager、BASP |
+
+
+## C1 安全规程（2026-12-12 事故后修订，必须遵守）
+
+事故：把 AP bring-up 放进 boot 路径(S98)，`iw set type __ap` 卡 D 态 → 阻塞 rcS →
+S99(5g-data/komari/dropbear) 全没起 → 手机失联，被迫两次断电。
+
+铁律：
+1. 实验性 bring-up 永不进 boot 路径；boot 服务只放已验证稳定的东西
+   （wifi-up STA / 5g-data / komari 均已验证）。
+2. 危险操作前确保 ≥1 条交互通道存活且实验不动其依赖：
+   komari(走5G) / usb0 SSH / 串口。WCN 实验不碰 sipa(5G)。
+3. 一切可能 D 态的命令用 timeout 包裹：`timeout 15 iw ...`。
+4. AP 探测改为运行态手动跑（komari 在线时）：
+   setsid sh -c 'timeout 15 iw dev wlan0 set type __ap; timeout 15 ip link set wlan0 up; timeout 10 hostapd -B -f /root/ap.out /root/hap.conf' &
+   卡死也不影响 5G/komari/usb0，可远程 reboot 恢复。
+5. AP 稳定之前不谈做成开机服务；稳定后也要 timeout + 失败回退 STA + watchdog。
