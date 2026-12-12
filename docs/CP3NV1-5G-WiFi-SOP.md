@@ -410,7 +410,10 @@ W23.30.1 固件**命令通道不接受数据帧**。逐个把数据帧移出 `CM
 
 ### 仍未做（均为"最后做 CPE"的下一阶段，不属本目标）
 
-- **AP 模式**（`ap-up.sh`，§3b）：实机未验证；`CMD_START_AP` 是否触发同类断言是未知项。
+- **AP 模式**（§3b）：已实机验证可达 AP-ENABLED（hostapd 2.12, `type AP`, beacon 可被 Router 扫到）。
+  客户端关联链路经历三轮补丁收敛（skip-mcfilter / skip-powersave / skip-hostwakeup /
+  ap-mcast-normal-queue）：关联瞬间的帧全部赶出 CMD_TX_DATA——组播路径是最后一处
+  （DHCP OFFER 是关联后 AP 的第一个帧，走 tx_mc_pkt → CMD_TX_DATA → 断言）。
 - **CPE 形态**：5G WAN + wlan AP + NAT + DHCP。
 - **电池/充电可观测**：`sc27xx-fgu` 已能读电量/电压/电流/温度/健康/循环（见 §2G 与 STATE）；
   缺 `sgm41513` 充电 IC 驱动（充电 status），需移植。

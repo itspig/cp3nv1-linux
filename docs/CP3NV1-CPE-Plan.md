@@ -95,6 +95,14 @@ C1(AP打通) ──► C2(CPE数据面) ──► C3(电池充电) ──► C4(
 | 本地 vendor 树 /tmp/tca | UMS9620 Android13 5.4 | `sgm415xx-charger.c`、sprd charger-manager、BASP |
 
 
+## C1 进展（2026-12-12 深夜）
+- AP-ENABLED 达成（新模块 34cfb25: 断言 0、Router 可扫到 beacon）
+- 客户端关联三轮断言收敛：mcfilter→powersave→hostwakeup→**ap-mcast**（真根因：
+  pinned donor 的 tx_mc_pkt AP 组播强制 CMD_TX_DATA，DHCP OFFER 必炸）
+- 部署门：CI 产物 objdump 复核 xmit_data2cmd_wq 调用数=0 后才上机
+- 已知次生雷：任何断言后 60s，reg_check_chans_work 会因 wdev_list 撕裂而 oops
+  （关联断言消灭后休眠；若复现需修驱动 fw-restart 的 wdev 清理）
+
 ## C1 安全规程（2026-12-12 事故后修订，必须遵守）
 
 事故：把 AP bring-up 放进 boot 路径(S98)，`iw set type __ap` 卡 D 态 → 阻塞 rcS →
