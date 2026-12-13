@@ -31,3 +31,8 @@ sh /root/cpe-lan.sh >/dev/null 2>&1
 ap=$(ps | grep -c '[h]ostapd -B')
 dh=$(ps | grep -c '[c]pe-dhcp')
 log "=== ap-auto done: hostapd=$ap dhcp=$dh wlan0=$(ip -4 addr show wlan0 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}') ==="
+
+# AP is up: stay resident so procd respawn does not re-run this
+# every 5 s (each run polls ip and reloads the firewall).
+# ap-guard handles AP-down recovery separately.
+while true; do sleep 3600; done

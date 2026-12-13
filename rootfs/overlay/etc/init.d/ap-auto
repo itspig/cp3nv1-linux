@@ -1,9 +1,13 @@
 #!/bin/sh /etc/rc.common
-# Boot-time AP for the CPE: launches a background worker that waits for 5G
-# then brings up the AP + CPE LAN.  Non-blocking by design (see /root/ap-auto.sh).
+# Boot-time AP for the CPE.  procd-managed so it always runs at boot and
+# respawns if it dies.  The worker itself waits for 5G before touching WCN
+# (no boot-time resource contention, nothing blocks rcS).
 START=98
 STOP=10
-USE_PROCD=0
-start() {
-	setsid sh /root/ap-auto.sh >/dev/null 2>&1 </dev/null &
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh /root/ap-auto.sh
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
 }

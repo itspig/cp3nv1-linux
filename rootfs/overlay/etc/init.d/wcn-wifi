@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# WCN module load + netifd wifi up at boot, see /root/wcn-wifi.sh.
+# procd-managed one-shot: script runs, then sleeps so respawn does not loop.
+START=96
+STOP=12
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh -c '/root/wcn-wifi.sh; exec sleep 86400'
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}

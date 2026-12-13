@@ -86,7 +86,7 @@ radio_reset() {
 }
 pdp_addr() {                          # own response only - never stale
 	at "AT+SPACTCARD=$CARD;+CGCONTRDP=1" 2 | \
-		grep -a '^+CGCONTRDP:' | tail -1 | \
+		grep -a '^+CGCONTRDP:' | head -1 | \
 		cut -d: -f2 | cut -d, -f4 | cut -d. -f1-4
 }
 configure_if() {
@@ -109,7 +109,7 @@ configure_if() {
 	/etc/init.d/komari restart >/dev/null 2>&1 &
 }
 pdp_up() {
-	r=$(at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"IP\",\"$APN\"" 2)
+	r=$(at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"IPV4V6\",\"$APN\"" 2)
 	echo "$r" | grep -q ERROR && log "CGDCONT rejected"
 	r=$(at "AT+SPACTCARD=$CARD;+CGACT=1,1" 5)
 	if echo "$r" | grep -q ERROR; then
@@ -145,7 +145,7 @@ one_up() {
 		if [ -n "$addr" ]; then
 			cur=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
 			[ "$addr" = "$cur" ] || configure_if "$addr"
-			verify "$addr" && { log "=== up ($addr) ==="; return 0; }
+			verify "$addr" && { v6_up; log "=== up ($addr) ==="; return 0; }
 		fi
 		i=$((i + 1)); sleep 5
 	done
@@ -157,7 +157,7 @@ one_up() {
 		if [ -n "$addr" ]; then
 			cur=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
 			[ "$addr" = "$cur" ] || configure_if "$addr"
-			verify "$addr" && { log "=== up ($addr) ==="; return 0; }
+			verify "$addr" && { v6_up; log "=== up ($addr) ==="; return 0; }
 		fi
 		i=$((i + 1)); sleep 5
 	done
@@ -173,7 +173,7 @@ supervise() {
 				sleep 30
 				live=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
 				if [ -n "$live" ] && tcp_probe "$live"; then
-					n=0; continue
+					ip -6 -o addr show dev wlan0 scope global 2>/dev/null | grep -qv fd00:4 || ip -6 -o addr show dev $IF scope global 2>/dev/null | grep -q inet6 || v6_up; n=0; continue
 				fi
 				n=$((n + 1)); log "watch: no traffic ($n)"
 				[ $n -ge 3 ] && { log "watch: re-dialling"; break; }
@@ -187,5 +187,54 @@ supervise() {
 			fi
 		fi
 	done
+}
+v6_up() { # WAN IPv6 on the IPV4V6 bearer: IID link-local, RA prefix, then
+	# move the carrier /64 onto wlan0 so AP clients SLAAC global addresses.
+	r=$(at "AT+SPACTCARD=$CARD;+CGPADDR=1" 3)
+	line=$(echo "$r" | grep '^+CGPADDR:' | tail -1)
+	v6d=$(echo "$line" | cut -d, -f3)
+	b13=$(echo "$v6d" | cut -d. -f13); b14=$(echo "$v6d" | cut -d. -f14)
+	b15=$(echo "$v6d" | cut -d. -f15); b16=$(echo "$v6d" | cut -d. -f16)
+	[ -n "$b13" ] || { log "v6: no IID in CGPADDR"; return 1; }
+	iid=$(printf '%x:%x' $((b13 * 256 + b14)) $((b15 * 256 + b16)))
+	[ "$iid" != "0:0" ] || { log "v6: IID is zero (IPv4 only)"; return 1; }
+	c=/proc/sys/net/ipv6/conf/$IF
+	echo 1 > $c/disable_ipv6
+	echo 2 > $c/accept_ra
+	echo 0 > $c/accept_ra_defrtr
+	echo 1 > $c/accept_ra_pinfo
+	echo 1 > $c/addr_gen_mode
+	echo 0 > $c/disable_ipv6
+	ip -6 addr add "fe80::$iid/64" dev $IF 2>/dev/null
+	i=0; g=""
+	while [ $i -lt 25 ]; do
+		g=$(ip -6 -o addr show dev $IF scope global 2>/dev/null | awk '{print $4; exit}')
+		[ -n "$g" ] && break
+		i=$((i + 1)); sleep 1
+	done
+	ip -6 route replace default dev $IF metric 100 2>/dev/null
+	[ -n "$g" ] || { log "v6: no RA prefix in 25s (IID $iid)"; return 1; }
+	# Prefix64 from the full hex address in /proc/net/if_inet6 (scope 00).
+	hex=$(awk -v i="$IF" '$6 == i && $4 == "00" {print $1; exit}' /proc/net/if_inet6)
+	pfx=$(echo "$hex" | cut -c1-16 | sed 's/\(....\)\(....\)\(....\)\(....\)/\1:\2:\3:\4::/')
+	old=$(cat /root/v6-prefix 2>/dev/null)
+	echo "$pfx" > /root/v6-prefix
+	log "v6 up ($g) prefix $pfx"
+	if [ "$(uci -q get network.wan.proto)" = "cp3cell" ]; then log "v6: netifd wan_6 owns prefix, no move"; return 0; fi
+	if [ -d /sys/class/net/wlan0 ]; then
+		[ -n "$old" ] && [ "$old" != "$pfx" ] && \
+			ip -6 addr del "${old}1/64" dev wlan0 2>/dev/null
+		ip -6 addr add "${pfx}1/64" dev wlan0 2>/dev/null
+		echo 0 > $c/accept_ra_pinfo
+		ip -6 addr flush dev $IF scope global 2>/dev/null
+		ip -6 route replace default dev $IF metric 100 2>/dev/null
+		if [ "$old" != "$pfx" ]; then
+			# New prefix: restart RA so clients renumber promptly.
+			kill $(cat /tmp/cpe-dhcp.pid 2>/dev/null) 2>/dev/null
+			sleep 2; sh /root/cpe-lan.sh >/dev/null 2>&1
+			log "v6 prefix moved to wlan0, RA restarted"
+		fi
+	fi
+	return 0
 }
 supervise

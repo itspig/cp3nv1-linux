@@ -1,0 +1,28 @@
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config interface 'lan'
+	option device 'usb0'
+	option proto 'static'
+	option ipaddr '192.168.77.1'
+	option netmask '255.255.255.0'
+	list dns '223.5.5.5'
+	list dns '119.29.29.29'
+
+config interface 'cpe'
+	option proto 'static'
+	option device 'wlan0'
+	option ipaddr '192.168.4.1'
+	option netmask '255.255.255.0'
+	option ip6assign '64'
+
+config interface 'wan'
+	option proto 'cp3cell'
+	option apn '3gnet'
+	option pdptype 'IPV4V6'
+	option peerdns '1'
+	option device 'sipa_eth0'
