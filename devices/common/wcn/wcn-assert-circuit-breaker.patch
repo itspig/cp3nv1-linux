@@ -18,7 +18,7 @@ diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unis
 +/* minimum spacing between two assert-recovery restarts, and how many of
 + * them may run back-to-back before the breaker latches
 + */
-+#define WCN_RESTART_MIN_GAP_MS	120000	/* 120 s window restarts */
++#define WCN_RESTART_MIN_GAP_MS	20000	/* 20 s between restarts */
 +#define WCN_RESTART_MAX_STREAK	5	/* then give up */
 +
  static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
