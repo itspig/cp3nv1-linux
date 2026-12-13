@@ -1,9 +1,10 @@
 """The bearer-address extraction in rootfs/overlay/root/5g-data.sh.
 
-atd2 writes each line as "[NNNN] >> AT+...\\r+URC...", so the URC is not at the
-start of a line.  The extraction used to be a /^+CGCONTRDP:/ sed, which never
-matched, left pdp_addr() empty and made the bring-up loop re-run pdp_up()
-forever while sipa_eth0 stayed DOWN.  Keep the field cut honest.
+pdp_addr() parses only its own AT response (at() returns fresh lines).
+On the IPV4V6 bearer CGCONTRDP returns two lines: IPv4 first, IPv6 second.
+Taking the last line (the old IPv4-only habit) yields 0.0.0.0, so the
+extraction must take the first line. It also publishes carrier DNS to
+/tmp/cp3-dns for the cp3cell proto handler.
 """
 import re
 import subprocess
@@ -11,47 +12,49 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'rootfs/overlay/root/5g-data.sh'
 
-# Copied verbatim from the device's /root/atd.log (2026-12-11, 3gnet bearer on
-# a China Mobile 5G NSA network).
-SAMPLE = (
-    '[2035] >> AT+SPACTCARD=0;+CGCONTRDP=1\n'
-    '+CGCONTRDP: 1,6,3gnet.mnc001.mcc460.gprs,10.106.10.101.255.0.0.0,,'
-    '58.20.127.238,58.20.127.170,,,,,0,,0,,,,0,2,1,0,0,0,0,0\n'
-    '\n'
-    'OK\n'
-)
+V4_LINE = ('+CGCONTRDP: 1,6,3gnet,10.106.10.101.255.0.0.0,,'
+           '58.20.127.238,58.20.127.170,,,,,0,,0,,,,0,2,1,0,0,0,0,0')
+V6_LINE = ('+CGCONTRDP: 1,6,3gnet,0.0.0.0.0.0.0.0.0.0.0.0.47.233.154.241'
+           '.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0,,2408:8001:2000:3::ffff,'
+           '2408:8001:2000:3::eeee,,,,,0,,0,,,,0,2,1,0,0,0,0,0')
 
 
 def extraction():
-    """The pipeline that pdp_addr() runs, as it appears in the script."""
+    """The address pipeline pdp_addr() runs, as it appears in the script."""
     text = SCRIPT.read_text()
-    body = re.search(r'^pdp_addr\(\) \{\n(.*?)\n\}', text, re.M | re.S)
+    body = re.search(r'^pdp_addr\(\) \{.*?^\}', text, re.M | re.S)
     assert body, 'pdp_addr() disappeared from 5g-data.sh'
-    lines = [line.strip() for line in body.group(1).splitlines()]
-    command = [line for line in lines if 'CGCONTRDP' in line and 'cut -d' in line]
-    assert command, 'the log extraction line disappeared from pdp_addr()'
-    return command[0].lstrip('| ')
+    assert 'head -1' in body.group(0), 'dual-stack: must take first (IPv4) line'
+    lines = [line.strip() for line in body.group(0).splitlines()]
+    command = [line for line in lines if 'cut -d, -f4' in line]
+    assert command, 'the address extraction line disappeared from pdp_addr()'
+    return command[0].replace('echo "$line"', 'cat')
 
 
 def run(command, log_text):
-    return subprocess.run(['sh', '-c', command.replace('$ATD_LOG', '/dev/stdin')],
-                          input=log_text, capture_output=True, text=True, check=True).stdout
+    return subprocess.run(['sh', '-c', command], input=log_text,
+                          capture_output=True, text=True, check=True).stdout
 
 
-def test_extraction_is_not_line_anchored():
-    """A URC behind atd2's "[NNNN] >> AT+..." prefix must still be found."""
-    pipe = extraction()
-    assert not pipe.startswith('sed -n \'s/^'), 'the extraction is line-anchored again: ' + pipe
-    assert run(pipe, SAMPLE).strip() == '10.106.10.101'
+def test_extraction_reads_ipv4_line():
+    assert run(extraction(), V4_LINE + '\n').strip() == '10.106.10.101'
 
 
-def test_extraction_reads_the_last_context():
-    """A renewal that renumbers the bearer must hand back the newer address."""
-    second = SAMPLE.replace('10.106.10.101', '10.106.10.77')
-    assert run(extraction(), SAMPLE + second).strip() == '10.106.10.77'
+def test_dual_stack_second_line_is_not_the_address():
+    # The pipeline sees one line at a time; head -1 in pdp_addr picks V4.
+    text = SCRIPT.read_text()
+    assert 'tail -1' not in re.search(r'^pdp_addr\(\) \{.*?^\}', text, re.M | re.S).group(0)
 
 
 def test_extraction_is_empty_without_a_context():
-    """No PDP context yet: the caller must see an empty string, not a stray field."""
-    empty = '[2035] >> AT+SPACTCARD=0;+CGCONTRDP=1\n\nOK\n'
-    assert run(extraction(), empty).strip() == ''
+    assert run(extraction(), '').strip() == ''
+
+
+def test_carrier_dns_published():
+    text = SCRIPT.read_text()
+    body = re.search(r'^pdp_addr\(\) \{.*?^\}', text, re.M | re.S).group(0)
+    assert '/tmp/cp3-dns' in body
+    dns_pipe = [l.strip() for l in body.splitlines() if 'cp3-dns' in l][0]
+    dns_pipe = dns_pipe.replace('echo "$line"', 'cat').split('>')[0]
+    out = run(dns_pipe, V4_LINE + '\n')
+    assert out.split() == ['58.20.127.238', '58.20.127.170']

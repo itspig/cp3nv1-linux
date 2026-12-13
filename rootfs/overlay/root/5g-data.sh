@@ -85,9 +85,12 @@ radio_reset() {
 	sleep 3
 }
 pdp_addr() {                          # own response only - never stale
-	at "AT+SPACTCARD=$CARD;+CGCONTRDP=1" 2 | \
-		grep -a '^+CGCONTRDP:' | head -1 | \
-		cut -d: -f2 | cut -d, -f4 | cut -d. -f1-4
+	# Dual-stack bearer returns two lines; first is IPv4, second IPv6.
+	line=$(at "AT+SPACTCARD=$CARD;+CGCONTRDP=1" 2 | grep -a '^+CGCONTRDP:' | head -1)
+	[ -n "$line" ] || return 0
+	# Publish carrier DNS for the cp3cell proto handler to report to netifd.
+	echo "$line" | cut -d: -f2 | cut -d, -f6,7 | tr ',' '\n' | grep -E '^[0-9.]+$' > /tmp/cp3-dns
+	echo "$line" | cut -d: -f2 | cut -d, -f4 | cut -d. -f1-4
 }
 configure_if() {
 	addr=$1
@@ -107,9 +110,15 @@ configure_if() {
 	# The komari-agent keeps its long-lived control connection on the old
 	# path; bounce it so it re-connects through the fresh default route.
 	/etc/init.d/komari restart >/dev/null 2>&1 &
+	# NOTE: do not renew/ifup wan here - netifd teardown flushes the
+	# bearer address and route, forcing a re-dial loop. netifd's view
+	# refreshes on next setup; kernel state above is authoritative.
 }
 pdp_up() {
-	r=$(at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"IPV4V6\",\"$APN\"" 2)
+	# LuCI edits land in UCI network.wan; fall back to script defaults.
+	apn=$(uci -q get network.wan.apn); [ -n "$apn" ] || apn=$APN
+	pdptype=$(uci -q get network.wan.pdptype); [ -n "$pdptype" ] || pdptype=IPV4V6
+	r=$(at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"$pdptype\",\"$apn\"" 2)
 	echo "$r" | grep -q ERROR && log "CGDCONT rejected"
 	r=$(at "AT+SPACTCARD=$CARD;+CGACT=1,1" 5)
 	if echo "$r" | grep -q ERROR; then

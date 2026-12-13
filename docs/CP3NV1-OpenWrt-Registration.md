@@ -43,7 +43,7 @@ DHCPv4 交系统 dnsmasq（dhcp.cpe），RA/DHCPv6 交 odhcpd（ra_mtu 1400，RD
   （dhcpv6、reqaddress try、reqprefix 0、extendprefix、norelease）。
   等待窗口太短会 NO_DEVICE + available=false 卡死，失败时 proto_set_available 保持 1。
 - LuCI `www/luci-static/resources/protocol/cp3cell.js`：APN、PDP 类型（IPV4V6/IP）、peerdns。
-  注意 APN/PDP 改动目前只落 UCI，supervise 仍读脚本内 APN 默认值，改 APN 需同步脚本或后续把拨号拆进 proto。
+  supervise 拨号时读 UCI network.wan.apn/pdptype，LuCI 改动下次拨号生效；承载 DNS 经 /tmp/cp3-dns 上报 netifd。不要 renew/ifup wan 刷新状态：teardown 会冲掉承载地址与路由触发重拨。
 - IPv6 单上下文：cid1 `IPV4V6/3gnet`（cid2 第二上下文 v4 通但始终不发 RA，已弃）。
   v6_up 用 CGPADDR 的 IID 建 fe80 链路本地触发 RA；UCI wan proto=cp3cell 时不搬前缀，
   运营商 /64 由 odhcp6c extendprefix 接管、netifd 分给 cpe，客户端 SLAAC 全球地址。

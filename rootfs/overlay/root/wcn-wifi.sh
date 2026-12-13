@@ -12,8 +12,14 @@ done
 i=0; while [ ! -d /sys/class/ieee80211/phy0 ] && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done
 [ -d /sys/class/ieee80211/phy0 ] || { log "ABORT no phy0"; exit 1; }
 log "phy0 present, wifi up"
-wifi up >>$LOG 2>&1; log "wifi up rc=$?"
-sleep 5
+ok=0
+for try in 1 2 3; do
+	wifi up >>$LOG 2>&1; log "wifi up try $try rc=$?"
+	sleep 5
+	if iw dev wlan0 info 2>/dev/null | grep -q 'type AP'; then ok=1; break; fi
+	log "wlan0 not AP yet"
+done
 iw dev wlan0 info 2>/dev/null | grep -E 'ssid|type' >>$LOG
+[ "$ok" = 1 ] || { log "ABORT AP did not come up"; exit 1; }
 sh /root/cpe-lan.sh >/dev/null 2>&1
 log "=== wcn-wifi done ==="
