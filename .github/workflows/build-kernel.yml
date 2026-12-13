@@ -202,7 +202,7 @@ jobs:
       # something we only want when a kernel has to be flashed by hand, so it is
       # opt-in (workflow_dispatch with upload_kernel=true).
       - name: Upload minimal artifact (Image+busybox+config)
-        if: github.event_name == 'workflow_dispatch' && inputs.upload_kernel == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_kernel == true
         uses: actions/upload-artifact@v6
         with:
           name: cp3nv1-min
@@ -213,7 +213,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload kernel artifact
-        if: github.event_name == 'workflow_dispatch' && inputs.upload_kernel == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_kernel == true
         uses: actions/upload-artifact@v6
         with:
           name: cp3nv1-kernel
