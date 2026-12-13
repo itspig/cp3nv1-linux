@@ -73,6 +73,20 @@ function iface_accounting_server(config) {
 }
 
 function iface_auth_type(config, band) {
+	/* CP3NV1/SC2355: firmware SAE offload PMK handoff is unverifiable
+	 * (client can forge PMK, auth bypass; mu300-linux U30AIR-SAE.md).
+	 * WPA2-PSK only: downgrade SAE/mixed to psk2, OWE to none. */
+	if (config.auth_type in [ 'sae', 'psk-sae', 'psk-sae-compat' ]) {
+		warn(`cp3nv1: SAE disabled (unverifiable PMK handoff), using psk2\n`);
+		config.auth_type = 'psk2';
+		config.ieee80211w = 0;
+	}
+	if (config.auth_type == 'owe') {
+		warn(`cp3nv1: OWE disabled (PMF unsupported), using none\n`);
+		config.auth_type = 'none';
+		config.ieee80211w = 0;
+	}
+
 	if (config.auth_type in [ 'sae', 'owe', 'eap2', 'eap192' ])
 		config.ieee80211w = 2;
 
