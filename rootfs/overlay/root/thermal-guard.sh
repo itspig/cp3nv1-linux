@@ -16,9 +16,16 @@ for z in /sys/class/thermal/thermal_zone*/; do
 	fi
 done
 [ -n "$maxz" ] || exit 0
+STATE=/tmp/thermal-hot.count
 if [ "$max" -ge "$HOT" ]; then
-	echo "[$(date +%H:%M:%S)] HOT ${maxz}=$((max/1000))C - stopping hostapd to shed load" >>$LOG
-	kill $(cat /var/run/hostapd-wlan0.pid 2>/dev/null) 2>/dev/null
+	n=$(cat $STATE 2>/dev/null || echo 0); n=$((n+1)); echo $n > $STATE
+	if [ "$n" -ge 3 ]; then
+		echo "[$(date +%H:%M:%S)] HOT ${maxz}=$((max/1000))C x$n - stopping AP" >>$LOG
+		wifi down >/dev/null 2>&1; echo shed > /tmp/thermal-shed
+	fi
+elif [ "$max" -lt 70000 ]; then
+	echo 0 > $STATE
+	if [ -f /tmp/thermal-shed ]; then rm -f /tmp/thermal-shed; echo "[$(date +%H:%M:%S)] cooled $((max/1000))C - restoring AP" >>$LOG; wifi up >/dev/null 2>&1; fi
 elif [ "$max" -ge "$WARN" ]; then
 	echo "[$(date +%H:%M:%S)] WARN ${maxz}=$((max/1000))C" >>$LOG
 fi

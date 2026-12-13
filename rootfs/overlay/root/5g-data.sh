@@ -141,7 +141,7 @@ pdp_up() {
 ' "AT+SPACTCARD=$CARD;+CGDATA=\"M-ETHER\",1" >$ATD_CMD
 	i=0
 	while [ $i -lt 45 ]; do
-		tail -n +$((before + 1)) $ATD_LOG 2>/dev/null | grep -q CONNECT && { log "CGDATA CONNECT"; return 0; }
+		tail -n +$((before + 1)) $ATD_LOG 2>/dev/null | grep -qE '(^|[^A-Z])CONNECT([^A-Z]|$)' && { log "CGDATA CONNECT"; return 0; }
 		i=$((i + 1)); sleep 1
 	done
 	log "CGDATA no CONNECT in 45 s"
@@ -177,7 +177,7 @@ one_up() {
 		i=$((i + 1)); sleep 5
 	done
 	log "no data plane in 30 s, re-dial once"
-	at "AT+SPACTCARD=;+CGACT=0,1" 3 >/dev/null; sleep 2
+	at "AT+SPACTCARD=$CARD;+CGACT=0,1" 3 >/dev/null; sleep 2
 	pdp_up
 	i=0
 	while [ $i -lt 12 ]; do          # ~60 s more

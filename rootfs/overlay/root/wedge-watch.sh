@@ -27,7 +27,7 @@ while true; do
 	else
 		bad=0
 	fi
-	if [ "$bad" -ge 2 ]; then
+	if [ "$bad" -ge 3 ]; then
 		log "WEDGE confirmed D=$d load=$load, capturing stacks"
 		{
 			echo "=== wedge capture $(date) uptime=$up D=$d ==="
@@ -44,6 +44,6 @@ while true; do
 			done
 			dmesg | grep -vE 'loopcheck|WCN_VER|sipa_' | tail -n 100
 		} >> /root/wedge-capture.log 2>&1
-		sync; log "reboot -f"; reboot -f; sleep 60
+		log "reboot -f"; reboot -f; sleep 60
 	fi
 done

@@ -1,39 +1,22 @@
 #!/bin/sh
-# CP3NV1 CPE: keep the komari agent actually connected.
-#
-# Measured 2026-12-12 (twice): the agent process stays alive but its
-# WebSocket dies - typically when the WLAN firmware restarts and the
-# system freezes for a few seconds - and it never recovers on its own
-# ("the agent keeps sending on a dead link").  The only cure is restarting
-# the process, so do that from the outside: a TCP connect to the server
-# every 60 s, N failures in a row -> /etc/init.d/komari restart.
-LOG=/root/agent-watch.log
-SERVER=t.220331.xyz
-PORT=443
-FAILS=0
-TRIG=2
+# agent-watch v2 (audit): probe must not churn during dial-up/outage.
+# Only act when WAN has an address; require 3 fails; backoff between restarts.
+LOG=/root/agent-watch.log; SERVER=t.220331.xyz; PORT=443
+FAILS=0; TRIG=3; BACKOFF=60
 log(){ echo "[$(date +%H:%M:%S)] $*" >>$LOG; }
-log "=== agent-watch start (${SERVER}:${PORT}, ${TRIG} strikes) ==="
+wan_up(){ ip addr show sipa_eth0 2>/dev/null | grep -q 'inet '; }
+log "=== agent-watch v2 start ==="
 while :; do
-	sleep 60
+	sleep $BACKOFF
+	wan_up || { FAILS=0; continue; }
 	if [ "$(ps | grep -c '[k]omari-agent')" = "0" ]; then
-		log "agent process gone -> restart"
-		/etc/init.d/komari restart >/dev/null 2>&1
-		FAILS=0
-		continue
+		log "agent gone -> restart"; /etc/init.d/komari restart >/dev/null 2>&1; FAILS=0; continue
 	fi
-	# Can the agent reach its server at all?  A wedged socket shows up as
-	# "process alive, no connection", so probe the endpoint ourselves.
-	if nc -w 8 "$SERVER" "$PORT" </dev/null >/dev/null 2>&1; then
-		[ "$FAILS" -gt 0 ] && log "server reachable again (was ${FAILS} down)"
-		FAILS=0
-		continue
+	if nc -w 8 "$SERVER" "$PORT" </dev/null >/dev/null 2>&1; then FAILS=0; BACKOFF=60; continue; fi
+	FAILS=$((FAILS+1)); log "unreachable (${FAILS}/${TRIG})"
+	if [ "$FAILS" -ge "$TRIG" ]; then
+		log "restarting komari (backoff ${BACKOFF}s)"
+		/etc/init.d/komari restart >/dev/null 2>&1; FAILS=0
+		BACKOFF=$((BACKOFF*2)); [ $BACKOFF -gt 960 ] && BACKOFF=960
 	fi
-	FAILS=$((FAILS + 1))
-	log "cannot reach ${SERVER}:${PORT} (${FAILS}/${TRIG})"
-	[ "$FAILS" -ge "$TRIG" ] && {
-		log "restarting komari-agent after ${FAILS} failed probes"
-		/etc/init.d/komari restart >/dev/null 2>&1
-		FAILS=0
-	}
 done

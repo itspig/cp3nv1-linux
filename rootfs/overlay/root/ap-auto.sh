@@ -1,4 +1,6 @@
 #!/bin/sh
+# netifd owns AP when wireless UCI exists; manual path must not fight it
+[ -f /etc/config/wireless ] && exit 0
 # Boot-time AP bring-up for the CPE (safe, non-blocking).
 # Design rules learned from the S98 hang incident:
 #  - runs in the BACKGROUND (setsid) so it can never block rcS

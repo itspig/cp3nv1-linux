@@ -18,8 +18,9 @@ BUS=2; ADDR=0x1a
 VREG_REG=0x04
 VREG_FULL=0x90      # 4.432 V
 VREG_CAP80=0x30     # 4.048 V
-STOP=800            # per-mille
-RESUME=750
+LIMIT=$(uci -q get cp3.charge.limit); case $LIMIT in ''|*[!0-9]*) LIMIT=80;; esac
+STOP=$((LIMIT*10))            # per-mille
+RESUME=$((STOP-50))
 FG=/sys/class/power_supply/sc27xx-fgu
 log(){ echo "[$(date +%H:%M:%S)] $*" >>$LOG; }
 

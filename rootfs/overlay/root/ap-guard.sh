@@ -1,4 +1,6 @@
 #!/bin/sh
+# netifd owns AP when wireless UCI exists; manual path must not fight it
+[ -f /etc/config/wireless ] && exit 0
 # Keep the CPE AP alive: if hostapd died, wlan0 lost its AP type or address,
 # or the DHCP instance is gone, re-run the bring-up (bounded, logged).
 # Never kills anything stuck in a driver call - it only checks and restarts.
