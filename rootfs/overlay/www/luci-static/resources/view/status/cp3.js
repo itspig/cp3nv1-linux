@@ -26,8 +26,9 @@ return view.extend({
 				[ _('Current'), (d.current_ua / 1000).toFixed(0) + ' mA' ],
 				[ _('Temperature'), (d.temp_dc / 10).toFixed(1) + ' °C' ],
 				[ _('Cycles'), d.cycles ],
-				[ _('5G SS-RSRP'), rsrp ],
-				[ _('5G SS-SINR'), sinr ],
+				[ _('Network'), d.rat || 'Cellular' ],
+				[ _('RSRP'), rsrp ],
+				[ _('SINR'), sinr ],
 				[ _('Operator'), d.cops || 'n/a' ],
 				[ _('Uptime'), Math.floor(d.uptime / 60) + ' min' ]
 			];

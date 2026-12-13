@@ -18,12 +18,23 @@ call)
 		limit=$(uci -q get cp3.charge.limit || echo 80)
 		# 5G signal: ask modem via atd, parse CESQ SS-RSRP/RSRQ/SINR
 		echo 'AT+CESQ' > /root/atd.cmd 2>/dev/null
-		sleep 1
+		echo 'AT+COPS?' > /root/atd.cmd 2>/dev/null
+		echo 'AT+C5GREG?' > /root/atd.cmd 2>/dev/null
+		sleep 2
 		cesq=$(grep '+CESQ:' /root/atd.log 2>/dev/null | tail -1)
 		rsrp=$(echo "$cesq" | awk -F'[,:]' '{print $8}')
 		rsrq=$(echo "$cesq" | awk -F'[,:]' '{print $9}')
 		sinr=$(echo "$cesq" | awk -F'[,:]' '{print $10}')
 		oper=$(grep '+COPS:' /root/atd.log 2>/dev/null | tail -1)
+		act=$(echo "$oper" | awk -F, '{print $4}')
+		c5g=$(grep '+C5GREG:' /root/atd.log 2>/dev/null | tail -1)
+		case "$act" in
+		11) rat="5G NR" ;;
+		7) rat="4G LTE" ;;
+		2) rat="3G" ;;
+		0) rat="2G" ;;
+		*) rat="Cellular" ;;
+		esac
 		json_init
 		json_add_int capacity "${cap:-0}"
 		json_add_int voltage_uv "${volt:-0}"
@@ -36,6 +47,8 @@ call)
 		json_add_int rsrq_idx "${rsrq:-0}"
 		json_add_int sinr_idx "${sinr:-0}"
 		json_add_string cops "$oper"
+		json_add_string rat "$rat"
+		json_add_string c5greg "$c5g"
 		json_add_string uptime "$(cut -d. -f1 /proc/uptime)"
 		json_dump
 		;;
