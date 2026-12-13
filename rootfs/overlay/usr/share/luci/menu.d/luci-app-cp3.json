@@ -1,0 +1,8 @@
+{
+	"admin/status/cp3": {
+		"title": "CP3NV1",
+		"order": 5,
+		"action": { "type": "view", "path": "status/cp3" },
+		"depends": { "acl": [ "luci-app-cp3" ] }
+	}
+}

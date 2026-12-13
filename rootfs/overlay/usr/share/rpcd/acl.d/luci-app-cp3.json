@@ -1,0 +1,7 @@
+{
+	"luci-app-cp3": {
+		"description": "CP3NV1 status, charge limit and power",
+		"read": { "ubus": { "cp3status": [ "get" ] } },
+		"write": { "ubus": { "cp3status": [ "set_charge", "power" ] } }
+	}
+}

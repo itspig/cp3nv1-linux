@@ -1,0 +1,66 @@
+#!/bin/sh
+# rpcd plugin: CP3NV1 battery / 5G signal / charge limit / power.
+. /usr/share/libubox/jshn.sh
+FG=/sys/class/power_supply/sc27xx-fgu
+
+case "$1" in
+list)
+	echo '{"get":{},"set_charge":{"limit":80},"power":{"action":"reboot"}}'
+	;;
+call)
+	case "$2" in
+	get)
+		cap=$(cat $FG/capacity 2>/dev/null)
+		volt=$(cat $FG/voltage_now 2>/dev/null)
+		cur=$(cat $FG/current_now 2>/dev/null)
+		temp=$(cat $FG/temp 2>/dev/null)
+		cyc=$(cat $FG/cycle_count 2>/dev/null)
+		limit=$(uci -q get cp3.charge.limit || echo 80)
+		# 5G signal: ask modem via atd, parse CESQ SS-RSRP/RSRQ/SINR
+		echo 'AT+CESQ' > /root/atd.cmd 2>/dev/null
+		sleep 1
+		cesq=$(grep '+CESQ:' /root/atd.log 2>/dev/null | tail -1)
+		rsrp=$(echo "$cesq" | awk -F'[,:]' '{print $8}')
+		rsrq=$(echo "$cesq" | awk -F'[,:]' '{print $9}')
+		sinr=$(echo "$cesq" | awk -F'[,:]' '{print $10}')
+		oper=$(grep '+COPS:' /root/atd.log 2>/dev/null | tail -1)
+		json_init
+		json_add_int capacity "${cap:-0}"
+		json_add_int voltage_uv "${volt:-0}"
+		json_add_int current_ua "${cur:-0}"
+		json_add_int temp_dc "${temp:-0}"
+		json_add_int cycles "${cyc:-0}"
+		json_add_int charge_limit "$limit"
+		json_add_string cesq "$cesq"
+		json_add_int rsrp_idx "${rsrp:-0}"
+		json_add_int rsrq_idx "${rsrq:-0}"
+		json_add_int sinr_idx "${sinr:-0}"
+		json_add_string cops "$oper"
+		json_add_string uptime "$(cut -d. -f1 /proc/uptime)"
+		json_dump
+		;;
+	set_charge)
+		read -r input
+		json_load "$input"
+		json_get_var limit limit
+		case "$limit" in ''|*[!0-9]*) limit=80 ;; esac
+		[ "$limit" -lt 50 ] && limit=50
+		[ "$limit" -gt 100 ] && limit=100
+		uci set cp3.charge.limit="$limit"
+		uci commit cp3
+		/etc/init.d/chg-limit restart >/dev/null 2>&1
+		json_init; json_add_int charge_limit "$limit"; json_dump
+		;;
+	power)
+		read -r input
+		json_load "$input"
+		json_get_var action action
+		json_init; json_add_string action "$action"; json_dump
+		case "$action" in
+		reboot) (sleep 1; reboot) >/dev/null 2>&1 & ;;
+		poweroff) (sleep 1; poweroff) >/dev/null 2>&1 & ;;
+		esac
+		;;
+	esac
+	;;
+esac
