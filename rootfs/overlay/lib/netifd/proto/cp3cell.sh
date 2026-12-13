@@ -23,8 +23,9 @@ proto_cp3cell_setup() {
 	local apn pdptype peerdns ip dns1 dns2 i
 	json_get_vars apn pdptype peerdns
 
-	# Wait for the bearer address (supervise dials; slow dials take ~5 min,
-	# cap at 10 min and keep the interface available on failure).
+	# Wait for the bearer address (supervise dials; slow dials take minutes,
+	# but netifd setup should not block forever: cap at ~3 minutes and let
+	# netifd retry via proto_set_available + checkup).
 	i=0
 	while [ $i -lt 120 ]; do
 		ip=$(ip -4 -o addr show dev sipa_eth0 scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
@@ -37,17 +38,13 @@ proto_cp3cell_setup() {
 		return 1
 	fi
 
-	# Carrier DNS published by supervise from CGCONTRDP; fall back to resolv.
-	dns1=$(sed -n '1p' /tmp/cp3-dns 2>/dev/null)
-	dns2=$(sed -n '2p' /tmp/cp3-dns 2>/dev/null)
-	[ -n "$dns1" ] || dns1=$(grep -m1 '^nameserver' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null | awk '{print $2}')
+	dns1=$(grep -m1 '^nameserver' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null | awk '{print $2}')
 
 	proto_init_update "sipa_eth0" 1
 	proto_add_ipv4_address "$ip" 8
-	proto_add_ipv4_route "0.0.0.0" 0 "" "$ip" 5
-	if [ "$peerdns" != "0" ]; then
-		[ -n "$dns1" ] && proto_add_dns_server "$dns1"
-		[ -n "$dns2" ] && proto_add_dns_server "$dns2"
+	proto_add_ipv4_route "0.0.0.0" 0 "${dns1:-}" "$ip" 5
+	if [ "$peerdns" != "0" ] && [ -n "$dns1" ]; then
+		proto_add_dns_server "$dns1"
 	fi
 	proto_send_update "$config"
 
