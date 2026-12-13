@@ -114,7 +114,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-cmdlock-interruptible.patch'),
            Path(__file__).with_name('wcn-vif-lifetime.patch'),
            Path(__file__).with_name('wcn-restart-serialize.patch'),
-           Path(__file__).with_name('wcn-no-iftype-flip.patch'))
+           Path(__file__).with_name('wcn-no-iftype-flip.patch'),
+           Path(__file__).with_name('wcn-dump-station.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}
