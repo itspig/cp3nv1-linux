@@ -65,13 +65,17 @@ start_atd() {
 	log "atd2 up (sfun mode)"
 	return 0
 }
-wait_radio() {                        # actively poll, own responses only
+wait_radio() {                        # LTE + NR: PDP before NR attach loses data
 	i=0
 	while [ $i -lt 40 ]; do
-		at "AT+SPACTCARD=$CARD;+CEREG?" 3 | \
-			grep -qE '^\+CEREG: [0-9],(1|5)' && \
-			{ log "radio up (registered)"; return 0; }
-		i=$((i + 1)); sleep 4
+		r=$(at "AT+SPACTCARD=$CARD;+CEREG?;+C5GREG?" 3)
+		if echo "$r" | grep -qE '^\+CEREG: [0-9],(1|5)' && echo "$r" | grep -qE '^\+C5GREG: [0-9],(1|5)'; then
+			log "radio up (LTE+NR registered)"; return 0
+		fi
+		if [ $i -ge 12 ] && echo "$r" | grep -qE '^\+CEREG: [0-9],(1|5)'; then
+			log "radio up (LTE only)"; return 0
+		fi
+		i=$((i + 1)); sleep 2
 	done
 	log "radio never registered"; return 1
 }
@@ -158,7 +162,8 @@ one_up() {
 		fi
 		i=$((i + 1)); sleep 5
 	done
-	log "no data plane in 100 s, re-dial once"
+	log "no data plane in 30 s, re-dial once"
+	at "AT+SPACTCARD=;+CGACT=0,1" 3 >/dev/null; sleep 2
 	pdp_up
 	i=0
 	while [ $i -lt 12 ]; do          # ~60 s more
