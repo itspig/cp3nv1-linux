@@ -72,7 +72,7 @@ wait_radio() {                        # LTE + NR: PDP before NR attach loses dat
 		if echo "$r" | grep -qE '^\+CEREG: [0-9],(1|5)' && echo "$r" | grep -qE '^\+C5GREG: [0-9],(1|5)'; then
 			log "radio up (LTE+NR registered)"; return 0
 		fi
-		if [ $i -ge 12 ] && echo "$r" | grep -qE '^\+CEREG: [0-9],(1|5)'; then
+		if [ $i -ge 8 ] && echo "$r" | grep -qE '^\+CEREG: [0-9],(1|5)'; then
 			log "radio up (LTE only)"; return 0
 		fi
 		i=$((i + 1)); sleep 2
