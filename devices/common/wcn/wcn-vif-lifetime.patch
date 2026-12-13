@@ -1,0 +1,98 @@
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+@@ -1484,29 +1484,39 @@
+ 	INIT_LIST_HEAD(&vif->scan_head_ptr);
+ }
+ 
+-static void iface_deinit_vif(struct sprd_vif *vif)
++/*
++ * Returns 0 when every vif ref drained and the caller may free the
++ * vif.  On timeout returns -EBUSY and the caller must leak the vif
++ * instead of freeing it: rx/tx/work paths still hold the pointer,
++ * and freeing anyway is the UAF behind the reg_check_chans_work
++ * NULL deref ~60 s after an assert.  A leaked vif costs a few KB;
++ * a freed one costs the machine.
++ */
++static int iface_deinit_vif(struct sprd_vif *vif)
+ {
+-	int cnt = 0;
+-	unsigned long timeout = jiffies + msecs_to_jiffies(1000);
++	unsigned long timeout = jiffies + msecs_to_jiffies(16000);
++	int ref;
+ 
+ 	sprd_report_scan_done(vif, true);
+ 	sprd_report_sched_scan_done(vif, true);
+ 	/* clear all the work in vif which is going to be removed */
+ 	sprd_cancel_work(vif->priv, vif);
+ 
+-	if (vif->ref > 0) {
+-		do {
+-			usleep_range(2000, 2500);
+-			cnt++;
+-			if (time_after(jiffies, timeout)) {
+-				netdev_err(vif->ndev, "%s timeout cnt %d\n",
+-					   __func__, cnt);
+-				break;
+-			}
+-		} while (vif->ref > 0);
+-		netdev_dbg(vif->ndev, "cnt %d\n", cnt);
++	for (;;) {
++		spin_lock_bh(&vif->priv->list_lock);
++		ref = vif->ref;
++		spin_unlock_bh(&vif->priv->list_lock);
++		if (ref <= 0)
++			break;
++		if (time_after(jiffies, timeout)) {
++			wl_err("%s: vif %s ref %d stuck, leaking vif\n",
++			       __func__, vif->name, ref);
++			return -EBUSY;
++		}
++		usleep_range(2000, 2500);
+ 	}
+ 	mutex_destroy(&vif->survey_lock);
++	return 0;
+ }
+ 
+ static struct sprd_vif *iface_register_wdev(struct sprd_priv *priv,
+@@ -1544,8 +1554,8 @@
+ 	 * RCU grace period has elapsed.
+ 	 */
+ 	synchronize_rcu();
+-	iface_deinit_vif(vif);
+-	kfree(vif);
++	if (!iface_deinit_vif(vif))
++		kfree(vif);
+ }
+ 
+ static struct sprd_vif *iface_register_netdev(struct sprd_priv *priv,
+@@ -1619,8 +1629,8 @@
+ #endif
+ 	return vif;
+ err:
+-	iface_deinit_vif(vif);
+-	free_netdev(ndev);
++	if (!iface_deinit_vif(vif))
++		free_netdev(ndev);
+ 	return ERR_PTR(ret);
+ }
+ 
+@@ -1628,9 +1638,16 @@
+ {
+ 	wl_debug("iface '%s' deleted\n", vif->ndev->name);
+ 
+-	iface_deinit_vif(vif);
+-
+-	if (vif->priv->fw_capa & SPRD_CAPA_MC_FILTER)
++	/*
++	 * The vif is embedded in the netdev, so it cannot be leaked
++	 * like the wdev case: unregistering frees it.  iface_deinit_vif
++	 * therefore waits up to 16 s, longer than the bounded cmd_lock
++	 * wait (15 s), so ref holders stuck in a command drain first.
++	 * Only a holder stuck somewhere unbounded can still race the
++	 * free; that residual is logged by iface_deinit_vif.
++	 */
++	if (!iface_deinit_vif(vif) &&
++	    (vif->priv->fw_capa & SPRD_CAPA_MC_FILTER))
+ 		kfree(vif->mc_filter);
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))

@@ -1,0 +1,48 @@
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+@@ -307,8 +307,20 @@
+ 	spin_unlock_bh(&cmd->lock);
+ }
+ 
++/*
++ * cmd_lock is held across the SDIO send and the whole response wait
++ * (3 s, scan 9 s), and callers often hold rtnl/wiphy locks.  An
++ * unbounded mutex_lock() here is how one stuck command wedges every
++ * netlink user in uninterruptible D state.  Bound the wait: longer
++ * than the slowest legitimate command, then fail with -EBUSY so
++ * teardown/reload can abandon instead of hanging forever.  A pending
++ * signal also abandons the wait (-EINTR).
++ */
++#define CMD_LOCK_WAIT_MS	15000
++
+ static int cmdevt_lock_cmd(struct sprd_cmd *cmd, struct sprd_hif *hif)
+ {
++	unsigned long deadline = jiffies + msecs_to_jiffies(CMD_LOCK_WAIT_MS);
+ 
+ 	if (atomic_inc_return(&cmd->refcnt) >= SPRD_CMD_EXIT_VAL) {
+ 		atomic_dec(&cmd->refcnt);
+@@ -316,10 +328,23 @@
+ 		       __func__, atomic_read(&cmd->refcnt));
+ 		return -1;
+ 	}
+-	mutex_lock(&cmd->cmd_lock);
++	while (!mutex_trylock(&cmd->cmd_lock)) {
++		if (signal_pending(current)) {
++			atomic_dec(&cmd->refcnt);
++			wl_err("%s interrupted waiting cmd_lock\n", __func__);
++			return -EINTR;
++		}
++		if (time_after(jiffies, deadline)) {
++			atomic_dec(&cmd->refcnt);
++			wl_err("%s timeout waiting cmd_lock\n", __func__);
++			return -EBUSY;
++		}
++		msleep(10);
++	}
+ 
+ 	if (hif->cp_asserted == 1) {
+ 		mutex_unlock(&cmd->cmd_lock);
++		atomic_dec(&cmd->refcnt);
+ 		wl_err("%s failed, cp_asserted unlock cmd_lock\n", __func__);
+ 		return -1;
+ 	}
