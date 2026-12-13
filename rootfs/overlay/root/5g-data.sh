@@ -119,18 +119,32 @@ configure_if() {
 	# refreshes on next setup; kernel state above is authoritative.
 }
 pdp_up() {
-	# LuCI edits land in UCI network.wan; fall back to script defaults.
 	apn=$(uci -q get network.wan.apn); [ -n "$apn" ] || apn=$APN
 	pdptype=$(uci -q get network.wan.pdptype); [ -n "$pdptype" ] || pdptype=IPV4V6
 	r=$(at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"$pdptype\",\"$apn\"" 2)
 	echo "$r" | grep -q ERROR && log "CGDCONT rejected"
-	r=$(at "AT+SPACTCARD=$CARD;+CGACT=1,1" 5)
-	if echo "$r" | grep -q ERROR; then
-		log "CGACT error, one retry"
-		sleep 4
-		at "AT+SPACTCARD=$CARD;+CGACT=1,1" 5 >/dev/null
+	# mu300 measured: CGACT needs up to 20 s, CGDATA answers CONNECT
+	# 10-20 s later. Blind short waits leave replies unread and the
+	# first PDP with no data plane.
+	at "AT+SPACTCARD=$CARD;+CGACT=1,1" 20 >/dev/null
+	i=0
+	while [ $i -lt 4 ]; do
+		[ -n "$(pdp_addr)" ] && break
+		i=$((i + 1)); sleep 2
+	done
+	if [ -z "$(pdp_addr)" ]; then
+		log "no address, reassert CGACT"
+		at "AT+SPACTCARD=$CARD;+CGACT=1,1" 8 >/dev/null
 	fi
-	at "AT+SPACTCARD=$CARD;+CGDATA=\"M-ETHER\",1" 3 >/dev/null
+	before=$(wc -l <$ATD_LOG 2>/dev/null || echo 0)
+	printf '%s
+' "AT+SPACTCARD=$CARD;+CGDATA=\"M-ETHER\",1" >$ATD_CMD
+	i=0
+	while [ $i -lt 45 ]; do
+		tail -n +$((before + 1)) $ATD_LOG 2>/dev/null | grep -q CONNECT && { log "CGDATA CONNECT"; return 0; }
+		i=$((i + 1)); sleep 1
+	done
+	log "CGDATA no CONNECT in 45 s"
 }
 verify() {
 	addr=$1
