@@ -5,7 +5,7 @@ FG=/sys/class/power_supply/sc27xx-fgu
 
 case "$1" in
 list)
-	echo '{"get":{},"set_charge":{"limit":80},"power":{"action":"reboot"}}'
+	echo '{"get":{},"set_charge":{"limit":80},"set_mode":{"mode":"auto"},"power":{"action":"reboot"}}'
 	;;
 call)
 	case "$2" in
@@ -48,6 +48,7 @@ call)
 		json_add_int sinr_idx "${sinr:-0}"
 		json_add_string cops "$oper"
 		json_add_string rat "$rat"
+		json_add_string mode "$(uci -q get cp3.charge.mode || echo auto)"
 		json_add_string c5greg "$c5g"
 		json_add_string uptime "$(cut -d. -f1 /proc/uptime)"
 		json_dump
@@ -63,6 +64,25 @@ call)
 		uci commit cp3
 		/etc/init.d/chg-limit restart >/dev/null 2>&1
 		json_init; json_add_int charge_limit "$limit"; json_dump
+		;;
+	set_mode)
+		read -r input
+		json_load "$input"
+		json_get_var mode mode
+		case "$mode" in
+		4g) m0=3; gran=1 ;;
+		sa) m0=128; gran=1 ;;
+		nsa) m0=131; gran=0 ;;
+		*) mode=auto; m0=134; gran=1 ;;
+		esac
+		uci set cp3.charge.mode="$mode"; uci commit cp3
+		(
+			echo "AT+SP5GRAN=$gran" > /root/atd.cmd; sleep 2
+			echo "AT+SPTESTMODE=$m0,134,0" > /root/atd.cmd; sleep 2
+			echo 'AT+SFUN=5' > /root/atd.cmd; sleep 2
+			echo 'AT+SFUN=4' > /root/atd.cmd
+		) >/dev/null 2>&1 &
+		json_init; json_add_string mode "$mode"; json_dump
 		;;
 	power)
 		read -r input
