@@ -39,3 +39,10 @@ CONFIG_UNISOC_SIPA_DELEGATE=m
 # (devices/common/wcn/wcn.py makes pmu_apb_gpr optional for this board).
 CONFIG_UNISOC_WCN_BSP=m
 CONFIG_UNISOC_WLAN_COMBO=m
+
+# LuCI/theme observability: /proc/net/nf_conntrack for connection lists
+# (maofan reads it directly; without this the theme needs a userspace hook
+# that theme upgrades overwrite). fq built-in so BBR pacing works without
+# shipping sch_fq.ko.
+CONFIG_NF_CONNTRACK_PROCFS=y
+CONFIG_NET_SCH_FQ=y
