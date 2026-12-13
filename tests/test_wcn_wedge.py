@@ -72,3 +72,10 @@ def test_restart_serialized_and_vif_snapshot():
     assert '-	list_for_each_entry_safe(vif, tmp_vif, &priv->vif_list, vif_node) {' in p
     assert 'vif->ref++;' in p
     assert 'sprd_put_vif(vif);' in p
+
+def test_no_ap_sta_iftype_flip():
+    p = patch('wcn-no-iftype-flip.patch')
+    assert 'wcn-no-iftype-flip.patch' in (WCN / 'wcn.py').read_text()
+    assert 'old_type == NL80211_IFTYPE_AP' in p
+    assert 'return -EBUSY;' in p
+    assert 'cfg80211_unhold_bss' in p

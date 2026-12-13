@@ -1,0 +1,22 @@
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -540,4 +540,18 @@ int sprd_cfg80211_change_iface(struct wiphy *wiphy, struct net_device *ndev,
+ 	netdev_info(ndev, "%s type %d -> %d\n", __func__, old_type, type);
+ 
++	/*
++	 * CP3NV1: refuse AP<->STA runtime type flips.  The shortcut below
++	 * (mode NONE / cp_asserted) only rewrote wdev.iftype, leaving AP
++	 * state in the cfg80211 wdev union to be reinterpreted as
++	 * client.current_bss; del_iface then oopsed in
++	 * cfg80211_unhold_bss on a garbage pointer (2026-12-13, LuCI
++	 * password apply -> beacon freeze -> reload -> wifi up).
++	 * Callers must delete and re-add the interface instead; one
++	 * direction per vif lifetime, like mu300.
++	 */
++	if ((old_type == NL80211_IFTYPE_AP && type == NL80211_IFTYPE_STATION) ||
++	    (old_type == NL80211_IFTYPE_STATION && type == NL80211_IFTYPE_AP))
++		return -EBUSY;
++
+ 	/*
+ 	 * when cp2 assert, the cmd cannot be sent to cp2, wpa_supplicant
+ 	 * descirption failed to send cmd_close, will always call
