@@ -1,0 +1,7 @@
+#!/bin/sh
+. /lib/functions/uci-defaults.sh
+board_config_update
+ucidef_set_interface_lan 'usb0'
+ucidef_set_interface_wan 'sipa_eth0'
+board_config_flush
+exit 0
