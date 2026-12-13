@@ -180,9 +180,12 @@ supervise() {
 			n=0
 			while true; do
 				sleep 30
-				live=$(ip -4 addr show $IF 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)
+				# No RTNL polling: ip/iw dumps queue in D state behind a
+				# wedged rtnl holder and amplify the wedge (2026-12-13).
+				# Probe the known bearer address; v6 presence via procfs.
+				live=$addr
 				if [ -n "$live" ] && tcp_probe "$live"; then
-					ip -6 -o addr show dev wlan0 scope global 2>/dev/null | grep -qv fd00:4 || ip -6 -o addr show dev $IF scope global 2>/dev/null | grep -q inet6 || v6_up; n=0; continue
+					grep -q '2408' /proc/net/if_inet6 2>/dev/null || v6_up; n=0; continue
 				fi
 				n=$((n + 1)); log "watch: no traffic ($n)"
 				[ $n -ge 3 ] && { log "watch: re-dialling"; break; }
