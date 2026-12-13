@@ -1,0 +1,183 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+@@ -97,6 +97,12 @@
+ 	u8 vowifi_enabled;
+ 	u8 vowifi_pkt_cnt;
+ 	s64 time[6 + 1];
++	/* host-side per-peer stats: firmware has no addressed query */
++	u64 rx_packets;
++	u64 rx_bytes;
++	u64 tx_bytes;
++	unsigned long assoc_jiffies;
++	unsigned long last_jiffies;
+ #ifdef ENABLE_PAM_WIFI
+ 	struct sprd_vif *vif;
+ #endif
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -968,6 +968,33 @@
+ 	return false;
+ }
+ 
++/* Real host-side counters only: no per-peer RSSI/rate exists on SDIO,
++ * so signal/txrate stay unfilled instead of reporting fake zeroes. */
++static void sprd_fill_ap_sinfo(struct sprd_hif *hif, int i,
++			       struct station_info *sinfo)
++{
++	struct sprd_peer_entry *peer = &hif->peer_entry[i];
++
++	sinfo->filled = BIT(NL80211_STA_INFO_TX_PACKETS) |
++		BIT(NL80211_STA_INFO_TX_BYTES) |
++		BIT(NL80211_STA_INFO_RX_PACKETS) |
++		BIT(NL80211_STA_INFO_RX_BYTES);
++	sinfo->tx_packets = hif->tx_num[i];
++	sinfo->tx_bytes = peer->tx_bytes;
++	sinfo->rx_packets = peer->rx_packets;
++	sinfo->rx_bytes = peer->rx_bytes;
++	if (peer->assoc_jiffies) {
++		sinfo->filled |= BIT(NL80211_STA_INFO_CONNECTED_TIME);
++		sinfo->connected_time =
++			jiffies_to_msecs(jiffies - peer->assoc_jiffies) / 1000;
++	}
++	if (peer->last_jiffies) {
++		sinfo->filled |= BIT(NL80211_STA_INFO_INACTIVE_TIME);
++		sinfo->inactive_time =
++			jiffies_to_msecs(jiffies - peer->last_jiffies);
++	}
++}
++
+ static int sprd_cfg80211_dump_station(struct wiphy *wiphy, struct net_device *ndev,
+ 				     int idx, u8 *mac, struct station_info *sinfo)
+ {
+@@ -986,7 +1013,7 @@
+ 		if (!sprd_ap_peer(vif, peer) || n++ != idx)
+ 			continue;
+ 		ether_addr_copy(mac, peer);
+-		sinfo->filled = 0;
++		sprd_fill_ap_sinfo(hif, i, sinfo);
+ 		return 0;
+ 	}
+ 	return -ENOENT;
+@@ -1016,10 +1043,17 @@
+ 	/* AP firmware has no addressed per-peer RSSI/rate/counter command. */
+ 	if (vif->wdev.iftype == NL80211_IFTYPE_AP ||
+ 	    vif->wdev.iftype == NL80211_IFTYPE_P2P_GO) {
+-		if (!sprd_ap_peer(vif, mac))
+-			return -ENOENT;
+-		sinfo->filled = 0;
+-		return 0;
++		struct sprd_hif *hif = &vif->priv->hif;
++		int i;
++
++		for (i = 0; i < MAX_LUT_NUM; i++) {
++			if (READ_ONCE(hif->peer_entry[i].ctx_id) == vif->ctx_id &&
++			    ether_addr_equal(hif->peer_entry[i].tx.da, mac)) {
++				sprd_fill_ap_sinfo(hif, i, sinfo);
++				return 0;
++			}
++		}
++		return -ENOENT;
+ 	}
+ 
+ 	sinfo->filled |= BIT(NL80211_STA_INFO_TX_BYTES) |
+@@ -1873,11 +1907,19 @@
+ 	netdev_info(vif->ndev, "%s type %d, mode %d, name %s\n", __func__, type,
+ 		    vif->mode, vif->name);
+ 
+-	if (vif->mode != SPRD_MODE_NONE) {
++	if (vif->mode != SPRD_MODE_NONE &&
++	    (vif->state & VIF_STATE_OPEN)) {
+ 		netdev_err(vif->ndev, "%s already in use: mode %d\n",
+ 			   __func__, vif->mode);
+ 		return -EBUSY;
+ 	}
++	if (vif->mode != SPRD_MODE_NONE) {
++		/* Half-open leftover from SEND_CLOSE: reclaim it. */
++		netdev_warn(vif->ndev, "%s reclaim half-open mode %d\n",
++			    __func__, vif->mode);
++		clear_bit(vif->mode, &priv->active_modes_flags);
++		vif->mode = SPRD_MODE_NONE;
++	}
+ 
+ 	mode = cfg80211_type_to_mode(type, vif->name);
+ 	if (mode <= SPRD_MODE_NONE || mode >= SPRD_MODE_MAX) {
+@@ -1950,9 +1992,14 @@
+ 	}
+ 
+ 	if (!(vif->state & VIF_STATE_OPEN)) {
+-		netdev_err(vif->ndev, "%s mode %d already closed\n",
+-			   __func__, vif->mode);
+-		return -EBUSY;
++		/* Half-open vif: SEND_CLOSE cleared OPEN but left mode set.
++		 * Clean up instead of -EBUSY, else init_fw also refuses and
++		 * the interface can never recover without a reboot. */
++		netdev_warn(vif->ndev, "%s mode %d half-open, cleaning\n",
++			    __func__, vif->mode);
++		clear_bit(vif->mode, &priv->active_modes_flags);
++		vif->mode = SPRD_MODE_NONE;
++		return 0;
+ 	}
+ 
+ 	//do not send data when mode close
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/sdio.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/sdio.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/sdio.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/sdio.c
+@@ -789,6 +789,11 @@
+ 		hif->peer_entry[i].ht_enable = sta_lut->is_ht_enable;
+ 		hif->peer_entry[i].vht_enable = sta_lut->is_vht_enable;
+ 		hif->peer_entry[i].ba_tx_done_map = 0;
++		hif->peer_entry[i].rx_packets = 0;
++		hif->peer_entry[i].rx_bytes = 0;
++		hif->peer_entry[i].tx_bytes = 0;
++		hif->peer_entry[i].assoc_jiffies = jiffies;
++		hif->peer_entry[i].last_jiffies = jiffies;
+ 		hif->tx_num[i] = 0;
+ 
+ #ifdef CONFIG_SPRD_WLAN_DEBUG
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/rx.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/rx.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/rx.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/rx.c
+@@ -202,6 +202,15 @@
+ 	if (hif->tdls_flow_count_enable == 1)
+ 		sc2355_tdls_count_flow(vif, skb->data + ETH_ALEN,
+ 				       skb->len - ETH_ALEN);
++	if (msdu_desc->sta_lut_valid &&
++	    msdu_desc->sta_lut_index < MAX_LUT_NUM) {
++		struct sprd_peer_entry *peer =
++			&hif->peer_entry[msdu_desc->sta_lut_index];
++
++		peer->rx_packets++;
++		peer->rx_bytes += skb->len;
++		peer->last_jiffies = jiffies;
++	}
+ 	sc2355_rx_tp_statistic(skb->len);
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+ 	if (hif->hw_type == SPRD_HW_SC2355_SDIO)
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/tx.c
+@@ -1668,6 +1668,8 @@
+ 				 __LINE__);
+ 		} else {
+ 			hif->tx_num[dscr->sta_lut_index]++;
++			hif->peer_entry[dscr->sta_lut_index].tx_bytes += msg->len;
++			hif->peer_entry[dscr->sta_lut_index].last_jiffies = jiffies;
+ 		}
+ 		dscr->buffer_info.msdu_tid = tid;
+ 		peer_entry = &hif->peer_entry[dscr->sta_lut_index];
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+@@ -4212,6 +4212,10 @@
+ 		vif->state &= ~VIF_STATE_OPEN;
+ 		sprd_hif_tx_flush(hif, vif);
+ 		sprd_close_fw(vif->priv, vif);
++		/* Clear mode too: leaving it set makes a half-open vif that
++		 * init_fw/uninit_fw both refuse, unrecoverable by reload. */
++		clear_bit(vif->mode, &vif->priv->active_modes_flags);
++		vif->mode = SPRD_MODE_NONE;
+ 		break;
+ #ifdef ENABLE_DFS
+ 	case SPRD_WORK_DFS:
