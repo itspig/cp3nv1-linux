@@ -4,8 +4,8 @@
 # This script only keeps forwarding on, the ULA fallback, and fw4 zones.
 log() { echo "[$(date '+%H:%M:%S')] $*" >> /root/cpe-lan.log; }
 ip link set wlan0 up 2>/dev/null
-ip -6 addr show wlan0 2>/dev/null | grep -q 'fd00:4::1' || \
-	ip -6 addr add fd00:4::1/64 dev wlan0 2>/dev/null
+ip -6 addr show wlan0 2>/dev/null | grep -q 'fd00:7::1' || \
+	ip -6 addr add fd00:7::1/64 dev wlan0 2>/dev/null
 sysctl -qw net.ipv4.ip_forward=1
 sysctl -qw net.ipv6.conf.all.forwarding=1
 lan=$(uci show firewall | sed -n "s/^firewall\.\([^.]*\)\.name='lan'/\1/p" | head -1)

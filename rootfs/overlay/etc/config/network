@@ -16,7 +16,7 @@ config interface 'lan'
 config interface 'cpe'
 	option proto 'static'
 	option device 'wlan0'
-	option ipaddr '192.168.4.1'
+	option ipaddr '192.168.7.1'
 	option netmask '255.255.255.0'
 	option ip6assign '64'
 
