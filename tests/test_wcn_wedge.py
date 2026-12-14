@@ -129,3 +129,33 @@ def test_beacon_half_open_guard():
     p = patch('wcn-hardening.patch')
     assert 'vif not open' in p
     assert 'beacon not applied' in p
+
+
+def test_halfopen_xmit_registered_after_hardening():
+    wcn_py = (WCN / 'wcn.py').read_text()
+    assert wcn_py.index('wcn-hardening.patch') < \
+        wcn_py.index('wcn-halfopen-xmit.patch')
+    assert (WCN / 'wcn-halfopen-xmit.patch').exists()
+
+
+def test_halfopen_xmit_silent_counted_drop():
+    p = patch('wcn-halfopen-xmit.patch')
+    # error 697 printk gone, drop counted for wedge-watch v4
+    assert 'printk_ratelimited("%s, %d, error! should not send' in p
+    assert '+' + chr(9)*2 + 'ndev->stats.tx_dropped++;' in p
+    added = [l for l in p.splitlines() if l.startswith('+')]
+    assert not any('should not send' in l for l in added)
+
+
+def test_iface_open_fails_visibly_on_init_fw_error():
+    p = patch('wcn-halfopen-xmit.patch')
+    assert 'init_fw failed %d, failing open' in p
+    assert 'sprd_iface_set_power(hif, false);'  in p
+    assert 'return ret;' in p
+    assert 'if (!ret && vif->wdev.iftype == NL80211_IFTYPE_AP)' in p
+
+
+def test_stale_open_bit_reopened_not_fake_opened():
+    p = patch('wcn-halfopen-xmit.patch')
+    assert 'stale OPEN with mode NONE, reopening' in p
+    assert 'already opened' in p

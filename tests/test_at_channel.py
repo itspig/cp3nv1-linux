@@ -282,8 +282,8 @@ def test_wedge_capture_lock_stat_when_present(tmp_path):
 
 def test_wedge_early_capture_wired():
     s = (OVERLAY / "root/wedge-watch.sh").read_text()
-    assert 'capture early' in s and '"$bad" -eq 1' in s
-    assert 'capture confirmed' in s
+    assert 'capture_bounded early' in s and '"$bad" -eq 1' in s
+    assert 'capture_bounded confirmed' in s
     # capture must never take RTNL itself
     for line in s.splitlines():
         stripped = line.strip()

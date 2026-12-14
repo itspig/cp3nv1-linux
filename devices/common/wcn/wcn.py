@@ -74,6 +74,13 @@ one let bring-up get further:
                        command is not sent at all now, which costs nothing: a
                        scan without the extra IE still returns every BSS
 
+  wcn-halfopen-xmit    half-open vif xmit drops are silent and counted
+                       (tx_dropped) instead of printk-ing error 697 once
+                       a second and rotating messages.log away;
+                       iface_open fails visibly when init_fw fails
+                       instead of starting the queue on a dead vif;
+                       a stale OPEN bit with mode NONE is reopened for
+                       real instead of fake-opening with ctx_id 0
   wcn-hardening        audit follow-ups: bounded restart_lock wait,
                        blocked commands fail -EBUSY instead of fake
                        success (the half-open vif / dead beacon),
@@ -124,7 +131,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-no-iftype-flip.patch'),
            Path(__file__).with_name('wcn-dump-station.patch'),
            Path(__file__).with_name('wcn-ap-peer-stats.patch'),
-           Path(__file__).with_name('wcn-hardening.patch'))
+           Path(__file__).with_name('wcn-hardening.patch'),
+           Path(__file__).with_name('wcn-halfopen-xmit.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}

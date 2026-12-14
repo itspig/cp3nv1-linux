@@ -1,0 +1,83 @@
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+@@ -353,7 +353,26 @@
+ 		return ret;
+ 
+ 	ret = sprd_init_fw(vif);
+-	if (!ret && vif->wdev.iftype == NL80211_IFTYPE_AP) {
++	if (ret) {
++		/*
++		 * Do not swallow this: returning 0 with the queue started
++		 * leaves a half-open netdev (mode NONE, not OPEN, IP
++		 * configured) whose every ARP/ND frame dies in the xmit
++		 * gate while hostapd believes the AP is coming up.
++		 * Since wcn-hardening a blocked CMD_OPEN fails here
++		 * instead of fake-succeeding, so this path is reachable
++		 * on every reload that races a close/restart.  Fail the
++		 * open visibly, balance the power count, and let
++		 * netifd/reload retry from a clean state.
++		 */
++		netdev_err(ndev, "%s init_fw failed %d, failing open\n",
++			   __func__, ret);
++		netif_stop_queue(ndev);
++		netif_carrier_off(ndev);
++		sprd_iface_set_power(hif, false);
++		return ret;
++	}
++	if (vif->wdev.iftype == NL80211_IFTYPE_AP) {
+ 		netif_carrier_off(ndev);
+ 		return 0;
+ 	}
+@@ -693,8 +712,18 @@
+ 	     skb->protocol != cpu_to_be16(ETH_P_PAE)) ||
+ 	    ((vif->mode != SPRD_MODE_STATION && vif->mode != SPRD_MODE_STATION_SECOND) &&
+ 	     !(vif->state & VIF_STATE_OPEN))) {
+-		printk_ratelimited("%s, %d, error! should not send this data\n",
+-				   __func__, __LINE__);
++		/*
++		 * Half-open vif (mode set or NONE, VIF_STATE_OPEN clear,
++		 * netdev still up): drop silently and count it.  The old
++		 * printk_ratelimited still fired once a second for as
++		 * long as the kernel generated ARP/ND for the dead AP
++		 * (error 697, 2026-12-14), flooding messages.log and
++		 * rotating away the assert/restart records needed to
++		 * find the trigger.  tx_dropped is the signal instead:
++		 * wedge-watch v4 watches tx_drop rising while tx/rx
++		 * packet counters stay frozen.
++		 */
++		ndev->stats.tx_dropped++;
+ 		dev_kfree_skb(skb);
+ 		return NETDEV_TX_OK;
+ 	}
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -1953,9 +1953,18 @@
+ 	}
+ 
+ 	if (vif->state & VIF_STATE_OPEN) {
+-		netdev_err(vif->ndev, "%s mode %d already opened\n",
+-			   __func__, mode);
+-		return 0;
++		/*
++		 * mode is NONE here (a live mode returned -EBUSY or was
++		 * reclaimed above), so this OPEN bit is stale: no
++		 * firmware interface exists behind it.  Returning 0
++		 * used to fake-open the vif - start_ap's OPEN guard
++		 * passed, xmit passed the gate with ctx_id 0, and the
++		 * beacon never started.  Clear it and really open.
++		 */
++		netdev_warn(vif->ndev,
++			    "%s stale OPEN with mode NONE, reopening\n",
++			    __func__);
++		vif->state &= ~VIF_STATE_OPEN;
+ 	}
+ 
+ 	vif->mode = mode;
+@@ -1987,6 +1996,7 @@
+ 	if (sprd_open_fw(priv, vif, mac)) {
+ 		netdev_err(vif->ndev, "%s failed!\n", __func__);
+ 		vif->mode = SPRD_MODE_NONE;
++		vif->state &= ~VIF_STATE_OPEN;
+ 		return -EIO;
+ 	}
+ 	vif->state |= VIF_STATE_OPEN;
