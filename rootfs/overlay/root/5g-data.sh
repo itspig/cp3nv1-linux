@@ -18,6 +18,13 @@
 #    same address; now only when the address actually changes.
 #  - Escalation ladder: watch fails 3x -> redial; 3 consecutive failed
 #    bring-ups -> full radio reset (CFUN=0 -> SFUN=2 -> SFUN=4).
+# v3 (2026-12-14): AT channel had two unlocked writers (this script and
+#    cp3status rpcd) sharing atd.cmd/atd.log. All AT now goes through
+#    at-lib.sh: mkdir lock + fresh-window reply pairing. pdp_up and
+#    radio_reset hold the lock across their whole sequence so a RAT-lock
+#    SFUN cycle cannot land mid-dial; cp3status queries then report
+#    unknown instead of stale. at() also returns on final result
+#    (OK/ERROR/CONNECT) instead of always sleeping the full wait.
 LOG=/root/data.log
 ATD_CMD=/root/atd.cmd
 ATD_LOG=/root/atd.log
@@ -29,6 +36,21 @@ APN=${APN:-3gnet}
 KMOD=sipa-dele.ko
 KMOD_DIR=/lib/modules/$(uname -r)/extra
 log() { echo "[$(date +%H:%M:%S)] $*" >>$LOG; }
+if [ -f "${AT_LIB:-/root/at-lib.sh}" ]; then
+	. "${AT_LIB:-/root/at-lib.sh}"
+else
+	# Partial deploy (script synced without at-lib.sh): keep dialling the
+	# old unlocked way rather than not at all, but say so in the log.
+	log "WARNING at-lib.sh missing, AT channel unlocked"
+	at_lock_acquire() { return 0; }
+	at_lock_release() { return 0; }
+	at_txn() {
+		before=$(wc -l <$ATD_LOG 2>/dev/null || echo 0)
+		printf '%s\n' "$1" >$ATD_CMD
+		sleep "$2"
+		tail -n +$((before + 1)) $ATD_LOG 2>/dev/null | tr -d '\r'
+	}
+fi
 # no busybox `timeout` applet on this image, so the probe timeout is shell
 # job control: kill the probe after 15 s no matter what state the bearer
 # is in (a hung connect must never wedge the supervise loop).
@@ -43,10 +65,10 @@ tcp_probe() {                       # tcp_probe <src-addr> -> 0 on reply
 	grep -q reply /tmp/.tcpcli.out
 }
 at() {                                # at <cmd> <wait-s> -> fresh lines only
-	before=$(wc -l <$ATD_LOG 2>/dev/null || echo 0)
-	printf '%s\n' "$1" >$ATD_CMD
-	sleep "$2"
-	tail -n +$((before + 1)) $ATD_LOG 2>/dev/null | tr -d '\r'
+	# Lock wait 60 s: longest foreign hold is cp3status get (~9 s) or a
+	# set_mode SFUN sequence (~16 s). On lock timeout at_txn writes
+	# nothing and returns empty; callers' retry loops treat it as no reply.
+	at_txn "$1" "$2" 60
 }
 start_atd() {
 	if ps 2>/dev/null | grep -v grep | grep -q "atd2 $DEV"; then
@@ -57,12 +79,19 @@ start_atd() {
 	w=0
 	while [ ! -e "$DEV" ] && [ $w -lt 60 ]; do w=$((w + 1)); sleep 2; done
 	[ -e "$DEV" ] || { log "no $DEV after 120s"; return 1; }
+	# Truncating atd.log under a cp3status query would corrupt its fresh
+	# window; take the AT lock first. If it stays busy, restart atd2
+	# anyway - a dead atd2 is worse than one garbled signal reading.
+	at_lock_acquire 15 || log "AT lock busy, restarting atd2 anyway"
 	for p in $(ps 2>/dev/null | grep atd2 | grep -v grep | awk '{print $1}'); do kill -9 "$p" 2>/dev/null; done
 	sleep 1; : >$ATD_LOG
 	setsid $ATD $DEV $ATD_LOG sfun </dev/null >/root/atd2.err 2>&1 &
 	sleep 2
-	ps 2>/dev/null | grep -v grep | grep -q "atd2 $DEV" || { log "atd2 failed"; return 1; }
+	if ! ps 2>/dev/null | grep -v grep | grep -q "atd2 $DEV"; then
+		log "atd2 failed"; at_lock_release; return 1
+	fi
 	log "atd2 up (sfun mode)"
+	at_lock_release
 	return 0
 }
 wait_radio() {                        # LTE + NR: PDP before NR attach loses data
@@ -80,6 +109,10 @@ wait_radio() {                        # LTE + NR: PDP before NR attach loses dat
 	log "radio never registered"; return 1
 }
 radio_reset() {
+	# Hold the lock across the whole SFUN sequence: a cp3status query or
+	# RAT-lock landing between CFUN=0 and SFUN=4 would talk to a radio
+	# that is mid-reset and could leave it off.
+	at_lock_acquire 60 || { log "radio reset skipped: AT lock busy"; return 1; }
 	log "radio reset (CFUN=0 -> SFUN=2 -> SFUN=4)"
 	at "AT+SPACTCARD=$CARD;+CFUN=0" 5 >/dev/null
 	sleep 3
@@ -87,6 +120,7 @@ radio_reset() {
 	sleep 5
 	at "AT+SPACTCARD=$CARD;+SFUN=4" 4 >/dev/null
 	sleep 3
+	at_lock_release
 }
 pdp_addr() {                          # own response only - never stale
 	# Dual-stack bearer returns two lines; first is IPv4, second IPv6.
@@ -119,6 +153,16 @@ configure_if() {
 	# refreshes on next setup; kernel state above is authoritative.
 }
 pdp_up() {
+	# Hold the lock across the whole dial (up to ~75 s): a set_mode SFUN
+	# cycle landing between CGACT and CGDATA would kill the PDP being
+	# built. cp3status get reports unknown meanwhile, which is honest -
+	# the bearer is down anyway. Lock wait covers a set_mode in flight.
+	at_lock_acquire 60 || { log "pdp_up skipped: AT lock busy"; return 1; }
+	pdp_up_locked; rc=$?
+	at_lock_release
+	return $rc
+}
+pdp_up_locked() {
 	apn=$(uci -q get network.wan.apn); [ -n "$apn" ] || apn=$APN
 	pdptype=$(uci -q get network.wan.pdptype); [ -n "$pdptype" ] || pdptype=IPV4V6
 	r=$(at "AT+SPACTCARD=$CARD;+CGDCONT=1,\"$pdptype\",\"$apn\"" 2)
@@ -136,14 +180,10 @@ pdp_up() {
 		log "no address, reassert CGACT"
 		at "AT+SPACTCARD=$CARD;+CGACT=1,1" 8 >/dev/null
 	fi
-	before=$(wc -l <$ATD_LOG 2>/dev/null || echo 0)
-	printf '%s
-' "AT+SPACTCARD=$CARD;+CGDATA=\"M-ETHER\",1" >$ATD_CMD
-	i=0
-	while [ $i -lt 45 ]; do
-		tail -n +$((before + 1)) $ATD_LOG 2>/dev/null | grep -qE '(^|[^A-Z])CONNECT([^A-Z]|$)' && { log "CGDATA CONNECT"; return 0; }
-		i=$((i + 1)); sleep 1
-	done
+	r=$(at "AT+SPACTCARD=$CARD;+CGDATA=\"M-ETHER\",1" 45)
+	if echo "$r" | grep -qE '(^|[^A-Z])CONNECT([^A-Z]|$)'; then
+		log "CGDATA CONNECT"; return 0
+	fi
 	log "CGDATA no CONNECT in 45 s"
 }
 verify() {

@@ -1,6 +1,11 @@
 #!/bin/sh
 # rpcd plugin: CP3NV1 battery / 5G signal / charge limit / power.
+# AT goes through at-lib.sh (lock + fresh-window pairing shared with
+# 5g-data.sh). Never write /root/atd.cmd or grep /root/atd.log directly:
+# the old code fired 3 commands back-to-back then read the cumulative log
+# tail, reporting stale or the dialer's replies as current signal.
 . /usr/share/libubox/jshn.sh
+[ -f "${AT_LIB:-/root/at-lib.sh}" ] && . "${AT_LIB:-/root/at-lib.sh}"
 FG=/sys/class/power_supply/sc27xx-fgu
 
 case "$1" in
@@ -16,18 +21,21 @@ call)
 		temp=$(cat $FG/temp 2>/dev/null)
 		cyc=$(cat $FG/cycle_count 2>/dev/null)
 		limit=$(uci -q get cp3.charge.limit || echo 80)
-		# 5G signal: ask modem via atd, parse CESQ SS-RSRP/RSRQ/SINR
-		echo 'AT+CESQ' > /root/atd.cmd 2>/dev/null
-		echo 'AT+COPS?' > /root/atd.cmd 2>/dev/null
-		echo 'AT+C5GREG?' > /root/atd.cmd 2>/dev/null
-		sleep 2
-		cesq=$(grep '+CESQ:' /root/atd.log 2>/dev/null | tail -1)
+		# 5G signal: one locked transaction per query, reply paired by
+		# fresh window + echo check (at_query). Lock wait only 5 s: if
+		# 5g-data is mid-dial (holds up to ~75 s) report unknown (empty)
+		# rather than blocking LuCI or showing a stale reading.
+		cesq=""; oper=""; c5g=""
+		if command -v at_query >/dev/null 2>&1 && at_lock_acquire 5; then
+			cesq=$(at_query 'AT+CESQ' '+CESQ:' 3 0)
+			oper=$(at_query 'AT+COPS?' '+COPS:' 3 0)
+			c5g=$(at_query 'AT+C5GREG?' '+C5GREG:' 3 0)
+			at_lock_release
+		fi
 		rsrp=$(echo "$cesq" | awk -F'[,:]' '{print $8}')
 		rsrq=$(echo "$cesq" | awk -F'[,:]' '{print $9}')
 		sinr=$(echo "$cesq" | awk -F'[,:]' '{print $10}')
-		oper=$(grep '+COPS:' /root/atd.log 2>/dev/null | tail -1)
 		act=$(echo "$oper" | awk -F, '{print $4}')
-		c5g=$(grep '+C5GREG:' /root/atd.log 2>/dev/null | tail -1)
 		case "$act" in
 		11) rat="5G NR" ;;
 		7) rat="4G LTE" ;;
@@ -76,12 +84,24 @@ call)
 		*) mode=auto; m0=134; gran=1 ;;
 		esac
 		uci set cp3.charge.mode="$mode"; uci commit cp3
-		(
-			echo "AT+SP5GRAN=$gran" > /root/atd.cmd; sleep 2
-			echo "AT+SPTESTMODE=$m0,134,0" > /root/atd.cmd; sleep 2
-			echo 'AT+SFUN=5' > /root/atd.cmd; sleep 2
-			echo 'AT+SFUN=4' > /root/atd.cmd
-		) >/dev/null 2>&1 &
+		# SFUN sequence under the AT lock so it cannot land mid-dial.
+		# Must be a real shell (setsid sh -c): the lock owner is its pid,
+		# and a backgrounded subshell's pid would die with this rpcd call,
+		# making the lock stealable while the sequence still runs.
+		# Lock wait 90 s covers a pdp_up in flight; on timeout the mode
+		# stays in UCI but is not applied - logged, not silent.
+		AT_LIB=${AT_LIB:-/root/at-lib.sh} setsid sh -c '
+			. "$AT_LIB" 2>/dev/null || exit 1
+			if at_lock_acquire 90; then
+				at_txn "AT+SP5GRAN=$1" 2 0 >/dev/null; sleep 2
+				at_txn "AT+SPTESTMODE=$2,134,0" 2 0 >/dev/null; sleep 2
+				at_txn "AT+SFUN=5" 2 0 >/dev/null; sleep 2
+				at_txn "AT+SFUN=4" 2 0 >/dev/null
+				at_lock_release
+			else
+				echo "[$(date +%H:%M:%S)] set_mode: AT lock busy 90s, mode not applied" >> /root/atd-mode.log
+			fi
+		' sh "$gran" "$m0" >/dev/null 2>&1 &
 		json_init; json_add_string mode "$mode"; json_dump
 		;;
 	power)
