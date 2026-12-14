@@ -1,68 +1,8 @@
---- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-+++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -215,6 +215,8 @@
- 	u8 drv_resetting;
- #endif
- 	struct mutex reset_lock;
-+	/* serializes sprd_hif_restart_fw() against itself */
-+	struct mutex restart_lock;
- 	int report_try;
- 	/* restart rate limiter: see sprd_hif_restart_fw() */
- 	ktime_t assert_restart_last;
-@@ -375,7 +377,7 @@
- #define WCN_RESTART_MIN_GAP_MS	20000	/* 20 s between restarts */
- #define WCN_RESTART_MAX_STREAK	5	/* then give up */
- 
--static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
-+static inline int sprd_hif_restart_fw_locked(struct sprd_hif *hif)
- {
- 	int ack_before = wcn_get_loopcheck_ack_count();
- 	s64 gap_ms;
-@@ -480,6 +482,23 @@
- 	return -ENODEV;
- }
- 
-+/*
-+ * The reset work and sprd_hif_power_on() can both land here at once;
-+ * without serialization they double stop/start marlin and race the
-+ * circuit-breaker counters and block_cmd_after_close.  restart_lock
-+ * is separate from reset_lock (which sc2355_reset() takes inside),
-+ * so holding it across the restart cannot self-deadlock.
-+ */
-+static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
-+{
-+	int ret;
-+
-+	mutex_lock(&hif->restart_lock);
-+	ret = sprd_hif_restart_fw_locked(hif);
-+	mutex_unlock(&hif->restart_lock);
-+	return ret;
-+}
-+
- static inline int sprd_hif_power_on(struct sprd_hif *hif)
- {
- 	atomic_add(1, &hif->power_cnt);
---- a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
-+++ b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
-@@ -1429,6 +1429,7 @@
- 
- 	hif = &priv->hif;
- 	mutex_init(&hif->reset_lock);
-+	mutex_init(&hif->restart_lock);
- 	atomic_notifier_chain_register(&wcn_reset_notifier_list,
- 				       &iface_host_reset_cb);
- 
-@@ -1465,6 +1466,7 @@
- 	misc_deregister(&wlan_misc_device);
- 	atomic_notifier_chain_unregister(&wcn_reset_notifier_list,
- 					 &iface_host_reset_cb);
-+	mutex_destroy(&hif->restart_lock);
- 	mutex_destroy(&hif->reset_lock);
- 	unregister_inetaddr_notifier(&iface_inetaddr_cb);
- 	if (priv->fw_capa & SPRD_CAPA_NS_OFFLOAD)
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+index f4f9184..cdd9b69 100755
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
-@@ -275,7 +275,9 @@
+@@ -275,7 +275,9 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
  	struct sprd_priv *priv = container_of(work, struct sprd_priv,
  					      reset_delay_work.work);
  	struct sprd_hif *hif = &priv->hif;
@@ -73,7 +13,7 @@
  	bool need_restart;
  
  	mutex_lock(&hif->reset_lock);
-@@ -336,18 +338,28 @@
+@@ -336,18 +338,28 @@ static void sprd_do_reset_delay_work(struct work_struct *work)
  	 * restart looped every 22 s for as long as nothing did this.
  	 */
  	/*
@@ -107,3 +47,69 @@
  	}
  }
  
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+index 95e3181..f7146e2 100644
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+@@ -215,6 +215,8 @@ struct sprd_hif {
+ 	u8 drv_resetting;
+ #endif
+ 	struct mutex reset_lock;
++	/* serializes sprd_hif_restart_fw() against itself */
++	struct mutex restart_lock;
+ 	int report_try;
+ 	/* restart rate limiter: see sprd_hif_restart_fw() */
+ 	ktime_t assert_restart_last;
+@@ -379,7 +381,7 @@ static inline void sprd_hif_wait_mac_up(int ack_before)
+ #define WCN_RESTART_MIN_GAP_MS	120000	/* streak window, see below */
+ #define WCN_RESTART_MAX_STREAK	5	/* then give up */
+ 
+-static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
++static inline int sprd_hif_restart_fw_locked(struct sprd_hif *hif)
+ {
+ 	int ack_before = wcn_get_loopcheck_ack_count();
+ 	s64 gap_ms;
+@@ -485,6 +487,23 @@ out_allow:
+ 	return -ENODEV;
+ }
+ 
++/*
++ * The reset work and sprd_hif_power_on() can both land here at once;
++ * without serialization they double stop/start marlin and race the
++ * circuit-breaker counters and block_cmd_after_close.  restart_lock
++ * is separate from reset_lock (which sc2355_reset() takes inside),
++ * so holding it across the restart cannot self-deadlock.
++ */
++static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
++{
++	int ret;
++
++	mutex_lock(&hif->restart_lock);
++	ret = sprd_hif_restart_fw_locked(hif);
++	mutex_unlock(&hif->restart_lock);
++	return ret;
++}
++
+ static inline int sprd_hif_power_on(struct sprd_hif *hif)
+ {
+ 	atomic_add(1, &hif->power_cnt);
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+index e3ec367..760b4b8 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+@@ -1429,6 +1429,7 @@ static int iface_notify_init(struct sprd_priv *priv)
+ 
+ 	hif = &priv->hif;
+ 	mutex_init(&hif->reset_lock);
++	mutex_init(&hif->restart_lock);
+ 	atomic_notifier_chain_register(&wcn_reset_notifier_list,
+ 				       &iface_host_reset_cb);
+ 
+@@ -1465,6 +1466,7 @@ static void iface_notify_deinit(struct sprd_priv *priv)
+ 	misc_deregister(&wlan_misc_device);
+ 	atomic_notifier_chain_unregister(&wcn_reset_notifier_list,
+ 					 &iface_host_reset_cb);
++	mutex_destroy(&hif->restart_lock);
+ 	mutex_destroy(&hif->reset_lock);
+ 	unregister_inetaddr_notifier(&iface_inetaddr_cb);
+ 	if (priv->fw_capa & SPRD_CAPA_NS_OFFLOAD)

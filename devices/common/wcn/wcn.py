@@ -74,6 +74,13 @@ one let bring-up get further:
                        command is not sent at all now, which costs nothing: a
                        scan without the extra IE still returns every BSS
 
+  wcn-hardening        audit follow-ups: bounded restart_lock wait,
+                       blocked commands fail -EBUSY instead of fake
+                       success (the half-open vif / dead beacon),
+                       cmd_lock errors preserved, ghost peer cleanup
+                       on close/stop/del-station/restart, vif ref
+                       drain 40 s + underflow clamp, beacon guards
+
 Two things about this firmware that cost a round each, so they are written down:
 
   * The board config is wifi_board_config.xpe.ini, not wifi_board_config.ini.
@@ -116,7 +123,8 @@ PATCHES = (Path(__file__).with_name('wcn-pmu-apb.patch'),
            Path(__file__).with_name('wcn-restart-serialize.patch'),
            Path(__file__).with_name('wcn-no-iftype-flip.patch'),
            Path(__file__).with_name('wcn-dump-station.patch'),
-           Path(__file__).with_name('wcn-ap-peer-stats.patch'))
+           Path(__file__).with_name('wcn-ap-peer-stats.patch'),
+           Path(__file__).with_name('wcn-hardening.patch'))
 
 
 ALREADY_APPLIED_SIGNS = {'wcn-reset-fallback'}

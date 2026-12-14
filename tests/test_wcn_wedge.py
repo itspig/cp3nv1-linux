@@ -79,3 +79,53 @@ def test_no_ap_sta_iftype_flip():
     assert 'old_type == NL80211_IFTYPE_AP' in p
     assert 'return -EBUSY;' in p
     assert 'cfg80211_unhold_bss' in p
+
+
+def test_circuit_breaker_window_exceeds_restart_cycle():
+    p = patch('wcn-assert-circuit-breaker.patch')
+    assert 'WCN_RESTART_MIN_GAP_MS\t120000' in p
+    assert chr(9)+'20000'+chr(9) not in p
+    # downstream patch context regenerated against the new window
+    assert '120000' in patch('wcn-restart-serialize.patch')
+
+
+def test_hardening_registered_last():
+    wcn_py = (WCN / 'wcn.py').read_text()
+    assert wcn_py.index('wcn-ap-peer-stats.patch') < \
+        wcn_py.index('wcn-hardening.patch')
+    assert (WCN / 'wcn-hardening.patch').exists()
+
+
+def test_restart_lock_bounded_wait():
+    p = patch('wcn-hardening.patch')
+    assert 'mutex_trylock(&hif->restart_lock)' in p
+    assert 'WCN_RESTART_LOCK_WAIT_MS\t90000' in p
+    assert '-\tmutex_lock(&hif->restart_lock);' in p
+
+
+def test_blocked_cmd_fails_not_fake_success():
+    p = patch('wcn-hardening.patch')
+    assert 'blocked cmd after close' in p
+    assert 'ret = -EBUSY;' in p
+    assert 'ret = cmdevt_lock_cmd(cmd, hif);' in p
+    assert 'cmd_blocked_count' in p
+
+
+def test_ghost_peer_cleanup_and_dump_filter():
+    p = patch('wcn-hardening.patch')
+    assert 'sprd_hif_clear_peers' in p
+    assert 'sprd_hif_clear_peers(hif, -1, NULL)' in p
+    assert 'assoc_jiffies' in p
+    assert 'peer_cleared_count' in p
+
+
+def test_vif_ref_drain_and_underflow():
+    p = patch('wcn-hardening.patch')
+    assert 'msecs_to_jiffies(40000)' in p
+    assert 'ref underflow' in p
+
+
+def test_beacon_half_open_guard():
+    p = patch('wcn-hardening.patch')
+    assert 'vif not open' in p
+    assert 'beacon not applied' in p

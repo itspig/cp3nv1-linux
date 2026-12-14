@@ -1,7 +1,8 @@
 diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+index cc8c952..95e3181 100644
 --- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
 +++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
-@@ -216,6 +216,9 @@
+@@ -216,6 +216,9 @@ struct sprd_hif {
  #endif
  	struct mutex reset_lock;
  	int report_try;
@@ -11,14 +12,18 @@ diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unis
  
  	struct modem_n79_info n79_info;
  
-@@ -366,9 +369,65 @@
+@@ -366,9 +369,70 @@ static inline void sprd_hif_wait_mac_up(int ack_before)
   * the lock held, loadavg pinned at exactly 1.00, and no assert ever
   * recovered again).
   */
-+/* minimum spacing between two assert-recovery restarts, and how many of
-+ * them may run back-to-back before the breaker latches
++/* Streak window for assert-recovery restarts, and how many of them
++ * may land inside it before the breaker latches.  The window must
++ * exceed one whole restart cycle (stop/start marlin + up to 12 s
++ * MAC wait + sync + INI download + vif reopen, measured ~22 s and
++ * worse when slow): at 20 s every restart fell outside the window,
++ * the streak reset to 1 each time and the breaker could never trip.
 + */
-+#define WCN_RESTART_MIN_GAP_MS	20000	/* 20 s between restarts */
++#define WCN_RESTART_MIN_GAP_MS	120000	/* streak window, see below */
 +#define WCN_RESTART_MAX_STREAK	5	/* then give up */
 +
  static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
@@ -40,7 +45,8 @@ diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unis
 +	 *
 +	 * A headless CPE must stay reachable even with a dead Wi-Fi chip, so:
 +	 *
-+	 *  - restarts are spaced at least WCN_RESTART_MIN_GAP_MS apart.  A
++	 *  - a restart within WCN_RESTART_MIN_GAP_MS of the previous one
++	 *    extends the streak (no spacing is enforced).  A
 +	 *    storm that "succeeds" (vif reopens) but asserts again 3 s later
 +	 *    would otherwise reset any consecutive-failure counter forever;
 +	 *    measuring the gap catches exactly that pattern.

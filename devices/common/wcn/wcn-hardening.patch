@@ -1,0 +1,406 @@
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+index d36183e..1eed3a1 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/cfg80211.c
+@@ -739,6 +739,14 @@ int sprd_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
+ 	u8 *data = NULL;
+ 	int ret;
+ 
++	/* Beacon on a vif the firmware never opened is the silent
++	 * SSID-disappears failure: refuse loudly so hostapd/reload
++	 * retries the open instead of believing the AP is up. */
++	if (!(vif->state & VIF_STATE_OPEN)) {
++		netdev_err(ndev, "%s vif not open: state %d mode %d ctx %d\n",
++			   __func__, vif->state, vif->mode, vif->ctx_id);
++		return -ENODEV;
++	}
+ 	vif->reset_ap_flag = 0;
+ #ifdef ENABLE_DFS
+ 	if (settings->beacon_interval)
+@@ -827,12 +835,18 @@ int sprd_cfg80211_change_beacon(struct wiphy *wiphy, struct net_device *ndev,
+ 	struct cfg80211_beacon_data *beacon = &info->beacon;
+ #endif
+ 
+-	netdev_info(ndev, "%s\n", __func__);
++	netdev_info(ndev, "%s state %d mode %d ctx %d\n", __func__,
++		    vif->state, vif->mode, vif->ctx_id);
++	if (!(vif->state & VIF_STATE_OPEN)) {
++		netdev_err(ndev, "%s vif not open, beacon not applied\n", __func__);
++		return -ENODEV;
++	}
+ #ifdef ENABLE_DFS
+ 	/*send beacon tail ie if needed*/
+-	if (beacon->tail_len)
+-		sprd_reset_beacon(vif->priv, vif,
+-				  beacon->tail, beacon->tail_len);
++	if (beacon->tail_len &&
++	    sprd_reset_beacon(vif->priv, vif,
++			      beacon->tail, beacon->tail_len))
++		netdev_err(ndev, "%s reset_beacon failed\n", __func__);
+ 	/*enable wifi traffic*/
+ 	if (!netif_carrier_ok(vif->ndev))
+ 		netif_carrier_on(vif->ndev);
+@@ -859,6 +873,8 @@ int sprd_cfg80211_stop_ap(struct wiphy *wiphy, struct net_device *ndev)
+ 		hif->n79_info.mode_band[vif->mode] = 0;
+ 
+ 	netdev_info(ndev, "%s\n", __func__);
++	/* AP down: every peer of this ctx is gone, LUT event or not */
++	sprd_hif_clear_peers(hif, vif->ctx_id, NULL);
+ #ifdef ENABLE_DFS
+ 	sprd_abort_cac(vif->priv, vif);
+ #endif
+@@ -941,6 +957,8 @@ int sprd_cfg80211_del_station(struct wiphy *wiphy, struct net_device *ndev,
+ 		sprd_p2p_go_del_station(vif->priv, vif, params->mac, params->reason_code);
+ 	else
+ 		sprd_del_station(vif->priv, vif, params->mac, params->reason_code);
++	/* Do not wait for a DEL_LUT_INDEX that may never come */
++	sprd_hif_clear_peers(&vif->priv->hif, vif->ctx_id, params->mac);
+ 
+ out:
+ 	return 0;
+@@ -962,6 +980,7 @@ static bool sprd_ap_peer(struct sprd_vif *vif, const u8 *mac)
+ 		return false;
+ 	for (i = 0; i < MAX_LUT_NUM; i++) {
+ 		if (READ_ONCE(hif->peer_entry[i].ctx_id) == vif->ctx_id &&
++		    hif->peer_entry[i].assoc_jiffies &&
+ 		    ether_addr_equal(hif->peer_entry[i].tx.da, mac))
+ 			return true;
+ 	}
+@@ -1006,8 +1025,13 @@ static int sprd_cfg80211_dump_station(struct wiphy *wiphy, struct net_device *nd
+ 	if (idx < 0 || (vif->wdev.iftype != NL80211_IFTYPE_AP &&
+ 			vif->wdev.iftype != NL80211_IFTYPE_P2P_GO))
+ 		return -ENOENT;
++	/* A closed/half-open vif has no stations, whatever stale
++	 * peer entries still carry its ctx_id */
++	if (!(vif->state & VIF_STATE_OPEN))
++		return -ENOENT;
+ 	for (i = 0; i < MAX_LUT_NUM; i++) {
+-		if (READ_ONCE(hif->peer_entry[i].ctx_id) != vif->ctx_id)
++		if (READ_ONCE(hif->peer_entry[i].ctx_id) != vif->ctx_id ||
++		    !hif->peer_entry[i].assoc_jiffies)
+ 			continue;
+ 		ether_addr_copy(peer, hif->peer_entry[i].tx.da);
+ 		if (!sprd_ap_peer(vif, peer) || n++ != idx)
+@@ -1966,6 +1990,8 @@ int sprd_init_fw(struct sprd_vif *vif)
+ 		return -EIO;
+ 	}
+ 	vif->state |= VIF_STATE_OPEN;
++	netdev_info(vif->ndev, "%s open ok mode %d ctx %d\n", __func__,
++		    vif->mode, vif->ctx_id);
+ 	sprd_hif_fill_all_buffer(&priv->hif);
+ 
+ 	if (vif->mode == SPRD_MODE_AP || vif->mode == SPRD_MODE_STATION) {
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+index fcea242..3e7f2fd 100644
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/hif.h
+@@ -7,6 +7,7 @@
+ #define __HIF_H__
+ 
+ #include <linux/platform_device.h>
++#include <linux/etherdevice.h>
+ #include "marlin_platform.h"
+ 
+ #include "debug.h"
+@@ -227,6 +228,11 @@ struct sprd_hif {
+ 	/* restart rate limiter: see sprd_hif_restart_fw() */
+ 	ktime_t assert_restart_last;
+ 	int assert_restart_streak;
++	/* monitoring: restarts run, commands refused while blocked,
++	 * ghost peers cleared outside the firmware LUT event path */
++	int restart_count;
++	atomic_t cmd_blocked_count;
++	int peer_cleared_count;
+ 
+ 	struct modem_n79_info n79_info;
+ 
+@@ -387,6 +393,45 @@ static inline void sprd_hif_wait_mac_up(int ack_before)
+ #define WCN_RESTART_MIN_GAP_MS	120000	/* streak window, see below */
+ #define WCN_RESTART_MAX_STREAK	5	/* then give up */
+ 
++/*
++ * Drop host peer entries the firmware LUT event path may never
++ * delete: DEL_LUT_INDEX is the only cleanup, and it does not arrive
++ * when the firmware asserts/restarts, a vif closes, or hostapd
++ * deletes a station the firmware already forgot.  Left behind, the
++ * entry keeps its ctx_id and dump_station reports a ghost station
++ * (ctx_ids are reused by the next vif).  ctx_id < 0 matches all,
++ * mac NULL matches all.  Invalidate ctx_id first so concurrent
++ * readers (dump_station, tx) stop matching before the memset.
++ */
++static inline int sprd_hif_clear_peers(struct sprd_hif *hif, int ctx_id,
++				       const u8 *mac)
++{
++	int i, cleared = 0;
++
++	for (i = 0; i < MAX_LUT_NUM; i++) {
++		struct sprd_peer_entry *peer = &hif->peer_entry[i];
++
++		if (READ_ONCE(peer->ctx_id) == 0xFF)
++			continue;
++		if (ctx_id >= 0 && peer->ctx_id != ctx_id)
++			continue;
++		if (mac && !ether_addr_equal(peer->tx.da, mac))
++			continue;
++		WRITE_ONCE(peer->ctx_id, 0xFF);
++		smp_wmb();
++		memset(peer, 0, sizeof(*peer));
++		WRITE_ONCE(peer->ctx_id, 0xFF);
++		hif->tx_num[i] = 0;
++		cleared++;
++	}
++	if (cleared) {
++		hif->peer_cleared_count += cleared;
++		wl_info("%s: cleared %d peer(s) ctx %d, total %d\n", __func__,
++			cleared, ctx_id, hif->peer_cleared_count);
++	}
++	return cleared;
++}
++
+ static inline int sprd_hif_restart_fw_locked(struct sprd_hif *hif)
+ {
+ 	int ack_before = wcn_get_loopcheck_ack_count();
+@@ -442,8 +487,12 @@ static inline int sprd_hif_restart_fw_locked(struct sprd_hif *hif)
+ 	}
+ 	hif->assert_restart_last = ktime_get();
+ 
+-	wl_info("%s: restarting the WCN firmware to recover from the assert\n",
+-		__func__);
++	hif->restart_count++;
++	/* firmware LUT dies with the restart; host peers must not outlive it */
++	sprd_hif_clear_peers(hif, -1, NULL);
++	wl_info("%s: restarting the WCN firmware to recover from the assert (restart %d, streak %d/%d)\n",
++		__func__, hif->restart_count, hif->assert_restart_streak,
++		WCN_RESTART_MAX_STREAK);
+ 	sprdwcn_bus_set_carddump_status(false);
+ 	marlin_set_download_status(0);
+ 	if (stop_marlin(MARLIN_WIFI))
+@@ -500,11 +549,45 @@ out_allow:
+  * is separate from reset_lock (which sc2355_reset() takes inside),
+  * so holding it across the restart cannot self-deadlock.
+  */
++/*
++ * Bounded wait for restart_lock: the holder runs stop/start marlin,
++ * a 12 s MAC wait, sync and the INI download, so a bare mutex_lock()
++ * parks the second caller (reset work or iface_open under rtnl) in
++ * uninterruptible D state for as long as that takes - and forever
++ * if the holder wedges inside marlin.  Poll with trylock instead:
++ * the waiter stays killable, logs once, and gives up after 90 s
++ * (well past a healthy restart) with -EBUSY so the caller fails
++ * visibly instead of hanging the machine.  The in-flight restart
++ * still completes the recovery; a power_on that gave up can simply
++ * be retried by the next open.
++ */
++#define WCN_RESTART_LOCK_WAIT_MS	90000
++
+ static inline int sprd_hif_restart_fw(struct sprd_hif *hif)
+ {
++	unsigned long deadline = jiffies +
++		msecs_to_jiffies(WCN_RESTART_LOCK_WAIT_MS);
++	bool logged = false;
+ 	int ret;
+ 
+-	mutex_lock(&hif->restart_lock);
++	while (!mutex_trylock(&hif->restart_lock)) {
++		if (signal_pending(current)) {
++			wl_err("%s interrupted waiting restart_lock\n", __func__);
++			return -EINTR;
++		}
++		if (time_after(jiffies, deadline)) {
++			wl_err("%s timeout waiting restart_lock after %d ms, restart %d still in flight\n",
++			       __func__, WCN_RESTART_LOCK_WAIT_MS,
++			       hif->restart_count);
++			return -EBUSY;
++		}
++		if (!logged) {
++			wl_info("%s waiting for in-flight restart %d\n", __func__,
++				hif->restart_count);
++			logged = true;
++		}
++		msleep(100);
++	}
+ 	ret = sprd_hif_restart_fw_locked(hif);
+ 	mutex_unlock(&hif->restart_lock);
+ 	return ret;
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+index 760b4b8..7766570 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/common/iface.c
+@@ -72,7 +72,14 @@ void sprd_put_vif(struct sprd_vif *vif)
+ {
+ 	if (vif) {
+ 		spin_lock_bh(&vif->priv->list_lock);
+-		vif->ref--;
++		/* A double-put driving ref negative makes
++		 * iface_deinit_vif() see ref <= 0 and free the vif
++		 * under a live holder: clamp and shout instead. */
++		if (vif->ref <= 0)
++			wl_err("%s: vif %s ref underflow %d\n", __func__,
++			       vif->name, vif->ref);
++		else
++			vif->ref--;
+ 		spin_unlock_bh(&vif->priv->list_lock);
+ 	}
+ }
+@@ -1496,7 +1503,14 @@ static void iface_init_vif(struct sprd_priv *priv, struct sprd_vif *vif,
+  */
+ static int iface_deinit_vif(struct sprd_vif *vif)
+ {
+-	unsigned long timeout = jiffies + msecs_to_jiffies(16000);
++	/* Ref holders can be stuck in one command for the bounded
++	 * cmd_lock wait (15 s) plus a scan response wait (9 s), and
++	 * the reset-work reopen holds a ref across uninit+init.
++	 * 16 s freed the netdev under such a holder; 40 s covers the
++	 * bounded paths with margin.  Only an unbounded holder
++	 * (marlin stop/start) can still outlast this. */
++	unsigned long timeout = jiffies + msecs_to_jiffies(40000);
++	unsigned long next_log = jiffies + msecs_to_jiffies(5000);
+ 	int ref;
+ 
+ 	sprd_report_scan_done(vif, true);
+@@ -1511,10 +1525,15 @@ static int iface_deinit_vif(struct sprd_vif *vif)
+ 		if (ref <= 0)
+ 			break;
+ 		if (time_after(jiffies, timeout)) {
+-			wl_err("%s: vif %s ref %d stuck, leaking vif\n",
++			wl_err("%s: vif %s ref %d stuck after 40 s, leaking vif\n",
+ 			       __func__, vif->name, ref);
+ 			return -EBUSY;
+ 		}
++		if (time_after(jiffies, next_log)) {
++			wl_info("%s: vif %s waiting ref %d to drain\n",
++				__func__, vif->name, ref);
++			next_log = jiffies + msecs_to_jiffies(5000);
++		}
+ 		usleep_range(2000, 2500);
+ 	}
+ 	mutex_destroy(&vif->survey_lock);
+@@ -1643,8 +1662,8 @@ static void iface_unregister_netdev(struct sprd_vif *vif)
+ 	/*
+ 	 * The vif is embedded in the netdev, so it cannot be leaked
+ 	 * like the wdev case: unregistering frees it.  iface_deinit_vif
+-	 * therefore waits up to 16 s, longer than the bounded cmd_lock
+-	 * wait (15 s), so ref holders stuck in a command drain first.
++	 * therefore waits up to 40 s, longer than the bounded cmd_lock
++	 * wait plus a scan response wait, so ref holders drain first.
+ 	 * Only a holder stuck somewhere unbounded can still race the
+ 	 * free; that residual is logged by iface_deinit_vif.
+ 	 */
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+index 550f3ca..ed0d841 100755
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/cmdevt.c
+@@ -626,12 +626,16 @@ int sc2355_send_cmd_recv_rsp(struct sprd_priv *priv, struct sprd_msg *msg, u8 *r
+ 	}
+ 
+ 	ret = sc2355_api_version_available_check(priv, msg);
+-	if (ret || cmdevt_lock_cmd(cmd, hif)) {
+-		if (ret)
+-			wl_err("API check fail, return!!\n");
+-		ret = -1;
++	if (ret) {
++		wl_err("API check fail, return!!\n");
+ 		goto out;
+ 	}
++	/* Preserve -EBUSY/-EINTR from the bounded cmd_lock wait: callers
++	 * (init_fw above all) must tell "command never sent" apart from a
++	 * firmware error, and collapsing it to -1 hid exactly that. */
++	ret = cmdevt_lock_cmd(cmd, hif);
++	if (ret)
++		goto out;
+ 	hdr = (struct sprd_cmd_hdr *)(msg->tran_data + priv->hif.hif_offset);
+ 	cmd_id = hdr->cmd_id;
+ 	ctx_id = hdr->common.mode;
+@@ -639,18 +643,27 @@ int sc2355_send_cmd_recv_rsp(struct sprd_priv *priv, struct sprd_msg *msg, u8 *r
+ 
+ 	if (atomic_read(&priv->hif.block_cmd_after_close) == 1) {
+ 		if (cmd_id != CMD_CLOSE) {
+-			wl_err("%s need block cmd after close : %s\n",
+-				__func__, cmd_str);
++			/* Must fail, not return 0: a blocked CMD_OPEN that
++			 * "succeeds" leaves init_fw marking the vif OPEN
++			 * with ctx_id 0 and no firmware interface - the
++			 * half-open vif whose frames die with error 690
++			 * and whose beacon never starts. */
++			wl_err("%s blocked cmd after close: %s (blocked %d)\n",
++				__func__, cmd_str,
++				atomic_inc_return(&hif->cmd_blocked_count));
+ 			cmdevt_unlock_cmd(cmd, hif);
++			ret = -EBUSY;
+ 			goto out;
+ 		}
+ 	}
+ 
+ 	if (atomic_read(&priv->hif.change_iface_block_cmd) == 1) {
+ 		if (cmd_id != CMD_CLOSE && cmd_id != CMD_OPEN) {
+-			wl_err("%s need block cmd while change iface : %s\n",
+-				__func__, cmd_str);
++			wl_err("%s blocked cmd while change iface: %s (blocked %d)\n",
++				__func__, cmd_str,
++				atomic_inc_return(&hif->cmd_blocked_count));
+ 			cmdevt_unlock_cmd(cmd, hif);
++			ret = -EBUSY;
+ 			goto out;
+ 		}
+ 	}
+@@ -2331,7 +2344,7 @@ int sc2355_close_fw(struct sprd_priv *priv, struct sprd_vif *vif)
+ 	struct cmd_close *p;
+ 	struct tx_mgmt *tx_mgmt;
+ 	struct sprd_hif *hif;
+-	int i;
++	int i, ret;
+ 	const u8 *mac;
+ 	struct sprd_wlan_dt_config *dt_configs = NULL;
+ 
+@@ -2346,12 +2359,17 @@ int sc2355_close_fw(struct sprd_priv *priv, struct sprd_vif *vif)
+ 	 * to 500 ms instead of the generic 3 s so a dead firmware cannot
+ 	 * stall every netlink user behind the close.
+ 	 */
+-	sc2355_send_cmd_recv_rsp(priv, msg, NULL, NULL, 500);
+-	/* FIXME - in case of close failure */
++	ret = sc2355_send_cmd_recv_rsp(priv, msg, NULL, NULL, 500);
++	if (ret)
++		wl_err("%s CMD_CLOSE failed %d, clearing host state anyway\n",
++		       __func__, ret);
+ 
+ 	hif = &vif->priv->hif;
+ 	tx_mgmt = (struct tx_mgmt *)hif->tx_mgmt;
+ 	dt_configs = &vif->priv->dt_configs;
++	/* Firmware drops this ctx's LUT on close (or is dead); host
++	 * peers for it are ghosts from here on. */
++	sprd_hif_clear_peers(hif, vif->ctx_id, NULL);
+ 
+ 	for (i = 0; i < MAX_COLOR_BIT; i++) {
+ 		if (tx_mgmt->flow_ctrl[i].mode == vif->mode) {
+@@ -2369,7 +2387,7 @@ int sc2355_close_fw(struct sprd_priv *priv, struct sprd_vif *vif)
+ 		sprd_chr_report_mode_change(vif, EVT_CHR_MODE_CLOSE, mac);
+ 	}
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ int sc2355_power_save(struct sprd_priv *priv, struct sprd_vif *vif,
+@@ -4211,7 +4229,8 @@ bool sc2355_do_delay_work(struct sprd_work *work)
+ 		}
+ 		vif->state &= ~VIF_STATE_OPEN;
+ 		sprd_hif_tx_flush(hif, vif);
+-		sprd_close_fw(vif->priv, vif);
++		if (sprd_close_fw(vif->priv, vif))
++			wl_err("%s SEND_CLOSE close_fw failed, state cleared anyway\n", __func__);
+ 		/* Clear mode too: leaving it set makes a half-open vif that
+ 		 * init_fw/uninit_fw both refuse, unrecoverable by reload. */
+ 		clear_bit(vif->mode, &vif->priv->active_modes_flags);
+diff --git a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/dfs.c b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/dfs.c
+index 7d23c01..5974aef 100644
+--- a/drivers/unisoc_platform/sprd_wlan_combo/sc2355/dfs.c
++++ b/drivers/unisoc_platform/sprd_wlan_combo/sc2355/dfs.c
+@@ -233,6 +233,7 @@ void sc2355_send_dfs_cmd(struct sprd_vif *vif, void *data, int len)
+ 	if (!msg)
+ 		return;
+ 	memcpy(msg->data, data, len);
+-	send_cmd_recv_rsp(vif->priv, msg, NULL, NULL);
++	if (send_cmd_recv_rsp(vif->priv, msg, NULL, NULL))
++		wl_err("%s CMD_RADAR_DETECT failed\n", __func__);
+ }
+ 
